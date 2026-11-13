@@ -22,6 +22,12 @@ type RouteContract = {
 };
 
 const contracts: RouteContract[] = [
+  { route: "app/api/gl-accounts/route.ts", reads: true, writes: true },
+  { route: "app/api/gl-accounts/[id]/route.ts", reads: true, writes: true },
+  { route: "app/api/journal-entries/route.ts", reads: true, writes: true },
+  { route: "app/api/journal-entries/[id]/route.ts", reads: true, writes: true },
+  { route: "app/api/journal-entries/[id]/post/route.ts", writes: true },
+  { route: "app/api/journal-entries/[id]/reverse/route.ts", writes: true },
   { route: "app/api/items/route.ts", reads: true, writes: true },
   { route: "app/api/items/[code]/route.ts", reads: true, writes: true, deletes: true },
   { route: "app/api/vendors/route.ts", reads: true, writes: true },

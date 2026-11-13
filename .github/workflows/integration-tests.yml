@@ -25,7 +25,8 @@ concurrency:
 
 jobs:
   isolated-postgres:
-    runs-on: ubuntu-latest
+    # Playwright in the lockfile does not support ubuntu-26.04 (base run 42844476227).
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -99,10 +100,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # 39 module scenarios + the skip guard; AuditLog assertions extend the item scenario.
-          # +1 dedicated scenario: sales plan delete refused when shipments exist.
-          if [ "${passed:-0}" -lt 43 ]; then
-            echo "::error::Expected at least 43 executed integration scenarios, got ${passed:-0}."
+          # Existing 43 scenarios + 8 separately executed accounting scenarios.
+          if [ "${passed:-0}" -lt 51 ]; then
+            echo "::error::Expected at least 51 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit

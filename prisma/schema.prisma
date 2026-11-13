@@ -63,6 +63,14 @@ enum WorkspaceRole {
 }
 
 model Workspace {
+  fiscalYearStartMonth Int @default(1)
+  fiscalYearStartDay Int @default(1)
+  booksStartDate DateTime @default("2027-01-01T00:00:00.000Z") @db.Date
+  glAccounts GlAccount[]
+  accountingGrants AccountingGrant[]
+  journalEntries JournalEntry[]
+  journalLines JournalLine[]
+  accountingPeriods AccountingPeriod[]
   id        String   @id @default(cuid())
   name      String
   createdAt DateTime @default(now())
@@ -180,6 +188,8 @@ model Warehouse {
 }
 
 model Vendor {
+  journalLines JournalLine[]
+  @@unique([workspaceId, id])
   id            String    @id @default(cuid())
   workspaceId   String
   workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -614,6 +624,7 @@ model User {
 }
 
 model WorkspaceMember {
+  accountingGrant AccountingGrant?
   id          String        @id @default(cuid())
   workspaceId String
   userId      String
@@ -690,4 +701,97 @@ model Verification {
   updatedAt  DateTime
 
   @@index([identifier])
+}
+
+enum JournalStatus {
+  draft
+  posted
+}
+
+model GlAccount {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  code String
+  name String
+  class String
+  normalBalance String
+  vatType String @default("none")
+  partnerRequired Boolean @default(false)
+  systemSeed Boolean @default(false)
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  lines JournalLine[]
+
+  @@unique([workspaceId, code])
+  @@unique([workspaceId, id])
+}
+
+model AccountingGrant {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  userId String
+  member WorkspaceMember @relation(fields: [workspaceId, userId], references: [workspaceId, userId], onDelete: Restrict)
+  canPost Boolean @default(false)
+  canClose Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([workspaceId, userId])
+}
+
+model JournalEntry {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  entryDate DateTime @db.Date
+  processedAt DateTime?
+  source String @default("manual")
+  status JournalStatus @default(draft)
+  reversesEntryId String? @unique
+  reversesEntry JournalEntry? @relation("JournalReversal", fields: [workspaceId, reversesEntryId], references: [workspaceId, id], onDelete: Restrict)
+  reversedBy JournalEntry[] @relation("JournalReversal")
+  memo String?
+  lines JournalLine[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, entryDate])
+  @@index([workspaceId, status])
+}
+
+model JournalLine {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  entryId String
+  entry JournalEntry @relation(fields: [workspaceId, entryId], references: [workspaceId, id], onDelete: Cascade)
+  accountId String
+  account GlAccount @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Restrict)
+  vendorId String?
+  vendor Vendor? @relation(fields: [workspaceId, vendorId], references: [workspaceId, id], onDelete: Restrict)
+  debit Decimal @db.Decimal(18, 0)
+  credit Decimal @db.Decimal(18, 0)
+  position Int
+
+  @@index([workspaceId, entryId])
+  @@index([workspaceId, accountId])
+  @@index([workspaceId, vendorId])
+  @@unique([entryId, position])
+}
+
+model AccountingPeriod {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  yearMonth String
+  closedAt DateTime?
+  closedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([workspaceId, yearMonth])
 }
