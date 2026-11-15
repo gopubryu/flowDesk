@@ -104,6 +104,16 @@ test("accounting GL API enforces session, roles, scoped IDs and duplicate-safe a
 }));
 
 test("accounting posting permissions are independent of workspace ADMIN and CLOSE grants", { skip: !enabled }, async () => scenario(async c => {
+  const metadata = await import("../app/api/accounting/context/route");
+  const metaRequest = (workspaceId = c.workspaceId) => integrationRequest(`/api/accounting/context?workspaceId=${workspaceId}`);
+  c.as(null);
+  await expect(await metadata.GET(metaRequest()), 401);
+  c.as(c.admin);
+  await expect(await metadata.GET(metaRequest(c.workspaceB.id)), 403);
+  const initialMeta = await expect(await metadata.GET(metaRequest()), 200);
+  assert.equal(initialMeta.role, "ADMIN"); assert.equal(initialMeta.canPost, false);
+  assert.deepEqual(initialMeta.vendors, [{ id: c.vendorId, code: "V", name: "Own" }]);
+  assert.equal(initialMeta.booksStartDate, "2020-01-01");
   c.as(c.operator);
   const row = await create(c);
   await expect(await c.routes.entry.PATCH(request(draft(c, { memo: "edited" }), "PATCH"), params(row.id)), 200);
@@ -115,6 +125,8 @@ test("accounting posting permissions are independent of workspace ADMIN and CLOS
   await expect(await c.routes.reverse.POST(request({ workspaceId: c.workspaceId, entryDate: "2025-02-02" }), params(row.id)), 403);
   await grant(c, c.viewer.id);
   c.as(c.viewer);
+  const viewerMeta = await expect(await metadata.GET(metaRequest()), 200);
+  assert.equal(viewerMeta.role, "VIEWER"); assert.equal(viewerMeta.canPost, false);
   await expect(await c.routes.entry.GET(integrationRequest(`/api/journal-entries/x?workspaceId=${c.workspaceId}`), params(row.id)), 200);
   await expect(await c.routes.entries.POST(request(draft(c))), 403);
   await expect(await c.routes.entry.PATCH(request(draft(c), "PATCH"), params(row.id)), 403);
@@ -122,6 +134,7 @@ test("accounting posting permissions are independent of workspace ADMIN and CLOS
   await expect(await c.routes.reverse.POST(request({ workspaceId: c.workspaceId, entryDate: "2025-02-02" }), params(row.id)), 403);
   c.as(c.operator);
   await grant(c, c.operator.id);
+  assert.equal((await expect(await metadata.GET(metaRequest()), 200)).canPost, true);
   const posted = await expect(await c.routes.post.POST(request({ workspaceId: c.workspaceId }), params(row.id)), 200);
   assert.equal(posted.status, "posted");
   assert.equal((await c.prisma.accountingGrant.findUniqueOrThrow({ where: { workspaceId_userId: { workspaceId: c.workspaceId, userId: c.operator.id } } })).canClose, false);

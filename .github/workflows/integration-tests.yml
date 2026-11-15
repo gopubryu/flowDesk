@@ -83,6 +83,15 @@ jobs:
         run: npm run test:item-search-e2e
       - name: Run expired-session browser E2E
         run: npm run test:session-expiry-e2e
+      - name: Run accounting browser E2E
+        run: npx tsx scripts/accounting-ui-e2e.ts
+      - name: Upload accounting UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accounting-ui-evidence
+          path: accounting-ui-*.png
+          if-no-files-found: ignore
       - name: Stop auth E2E server
         if: always()
         run: if [ -f auth-e2e-server.pid ]; then kill "$(cat auth-e2e-server.pid)" || true; fi

@@ -43,6 +43,11 @@ const mobileNav: MobileItem[] = [
   { href: "/dashboard", label: "대시보드", icon: LayoutDashboard },
   { href: "/tasks", label: "할 일", icon: CheckSquare },
   { href: "/calendar", label: "캘린더", icon: CalendarDays },
+  { type: "group", id: "accounting", label: "회계", children: [
+    { href: "/accounting", label: "회계 홈", icon: Wallet, exact: true },
+    { href: "/accounting/accounts", label: "계정과목", icon: Database, exact: true },
+    { href: "/accounting/journals", label: "수동전표", icon: ClipboardList },
+  ] },
   { href: "/finance", label: "매출·재무", icon: Wallet },
   {
     type: "group",
