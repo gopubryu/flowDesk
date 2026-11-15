@@ -1,5 +1,7 @@
 import { accountingMessage } from "./accounting-ui";
+import { PERIOD_YEAR_ERROR, PERIOD_YEAR_MIN, PERIOD_YEAR_MAX } from "./accounting-period";
 const messages:Record<string,string>={
+ [PERIOD_YEAR_ERROR]:`지원 연도는 ${PERIOD_YEAR_MIN}~${PERIOD_YEAR_MAX}년입니다. 범위 안의 연도를 입력하세요.`,
  "Duplicate account or reversal":"월 상태가 다른 작업과 충돌했습니다. 새로고침 후 마감 여부를 확인하세요.",
  Forbidden:"월 마감·해제에는 별도 ACCOUNTING_CLOSE 권한이 필요합니다. 회계 담당자에게 문의하세요.",
  "Accounting period is already closed":"이미 마감된 월입니다. 새로고침 후 상태를 확인하세요.",

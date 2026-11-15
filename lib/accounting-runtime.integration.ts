@@ -276,6 +276,16 @@ test("monthly close API has independent CLOSE grants, required reasons and stric
   c.as(c.admin);await grant(c,c.admin.id,false,true);
   for(const month of ["2025-00","2025-13","2025-2","2019-12"]) await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"invalid"}),monthParams(month)),400);
   await expect(await r.list.GET(integrationRequest(`/api/accounting/periods?workspaceId=${c.workspaceId}&year=25`)),400);
+  for(const year of ["1899","9999"]){
+    const error=await expect(await r.list.GET(integrationRequest(`/api/accounting/periods?workspaceId=${c.workspaceId}&year=${year}`)),400);
+    assert.equal(error.error,"Accounting year must be between 1900 and 9998");
+  }
+  const upper=await expect(await r.list.GET(integrationRequest(`/api/accounting/periods?workspaceId=${c.workspaceId}&year=9998`)),200);
+  assert.equal(upper.periods.length,12);assert.equal(upper.periods[11].fiscalYearEnd,"9998-12-31");
+  for(const route of [r.close,r.reopen]){
+    const error=await expect(await route.POST(request({workspaceId:c.workspaceId,reason:"year boundary"}),monthParams("9999-02")),400);
+    assert.equal(error.error,"Accounting year must be between 1900 and 9998");
+  }
   await expect(await r.close.POST(request({workspaceId:c.workspaceId}),monthParams()),400);
   assert.equal(await c.prisma.accountingPeriod.count({where:{workspaceId:c.workspaceId}}),0);
   const draftRow=await create(c);await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(draftRow.id)),403);

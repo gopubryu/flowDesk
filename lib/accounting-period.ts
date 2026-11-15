@@ -1,4 +1,11 @@
 import { AccountingError, dateOnly, object, text } from "./accounting-domain";
+export const PERIOD_YEAR_MIN = 1900;
+export const PERIOD_YEAR_MAX = 9998;
+export const PERIOD_YEAR_ERROR = `Accounting year must be between ${PERIOD_YEAR_MIN} and ${PERIOD_YEAR_MAX}`;
+export function parsePeriodYear(value: unknown): string {
+  if(typeof value!=="string"||!/^\d{4}$/.test(value)||Number(value)<PERIOD_YEAR_MIN||Number(value)>PERIOD_YEAR_MAX)throw new AccountingError(PERIOD_YEAR_ERROR);
+  return value;
+}
 export function assertPeriodPermission(role: string, grant: { canClose: boolean } | null) {
   if(!["ADMIN","OPERATOR"].includes(role)||!grant?.canClose)throw new AccountingError("Forbidden",403);
 }
@@ -13,6 +20,7 @@ export function periodMutation(value: unknown, action: "close" | "reopen", close
 export type PeriodConfig = { booksStartDate: Date; fiscalYearStartMonth: number; fiscalYearStartDay: number };
 export function periodMonth(value: unknown, config: PeriodConfig) {
   if(typeof value!=="string"||! /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value))throw new AccountingError("Invalid accounting month");
+  parsePeriodYear(value.slice(0,4));
   const start=dateOnly(`${value}-01`), nextMonth=new Date(start);nextMonth.setUTCMonth(nextMonth.getUTCMonth()+1);
   if(nextMonth<=config.booksStartDate)throw new AccountingError("Accounting month precedes booksStartDate");
   const {fiscalYearStartMonth:month,fiscalYearStartDay:day}=config;

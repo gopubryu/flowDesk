@@ -11,6 +11,16 @@ test("only explicit CLOSE permits close/reopen and required reasons and transiti
   assert.throws(()=>periodMutation({reason:"duplicate"},"reopen",false),{status:409});
   assert.throws(()=>periodMutation({reason:"x",closedBy:"forged"},"close",false),{status:400});
 });
+test("fiscal boundary rejects unsupported 9999 explicitly before the four-digit parser overflows", () => {
+  const config={booksStartDate:new Date("1900-01-01"),fiscalYearStartMonth:1,fiscalYearStartDay:1};
+  for(const month of ["9999-02","1899-12"])assert.throws(()=>periodMonth(month,config),{status:400,message:"Accounting year must be between 1900 and 9998"});
+  for(const year of [1900,9998])for(let month=1;month<=12;month++)assert.doesNotThrow(()=>periodMonth(`${year}-${String(month).padStart(2,"0")}`,config));
+  assert.equal(periodMonth("9998-12",config).fiscalYearEnd,"9998-12-31");
+  assert.equal(periodMonth("9998-04",{...config,fiscalYearStartMonth:4}).fiscalYearEnd,"9999-03-31");
+  assert.equal(periodMonth("1900-01",{...config,fiscalYearStartMonth:4}).fiscalYearStart,"1899-04-01");
+  assert.equal(periodMonth("2024-02",{...config,fiscalYearStartMonth:3}).fiscalYearEnd,"2024-02-29");
+  assert.equal(periodMonth("2025-02",{...config,fiscalYearStartMonth:3}).fiscalYearEnd,"2025-02-28");
+});
 test("month validation applies booksStartDate and organization fiscal year, including leap/month boundaries", () => {
   const config={booksStartDate:new Date("2025-02-15"),fiscalYearStartMonth:4,fiscalYearStartDay:1};
   assert.equal(periodMonth("2025-02",config).fiscalYearStart,"2024-04-01");

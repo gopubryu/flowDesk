@@ -1,23 +1,22 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
-import { AccountingError } from "./accounting-domain";
 import { type AccountingActor } from "./accounting-server";
-import { assertPeriodPermission, periodMonth, periodMutation } from "./accounting-period";
+import { assertPeriodPermission, periodMonth, periodMutation, parsePeriodYear } from "./accounting-period";
 import { retryAccountingTransaction } from "./accounting-retry";
 
 export async function listAccountingPeriods(actor: AccountingActor, yearValue: unknown) {
-  if(typeof yearValue!=="string"||!/^(?!0000)\d{4}$/.test(yearValue))throw new AccountingError("Invalid accounting year");
+  const year = parsePeriodYear(yearValue);
   const [workspace,grant,member,periods]=await Promise.all([
     prisma.workspace.findUniqueOrThrow({where:{id:actor.workspaceId}}),
     prisma.accountingGrant.findUnique({where:{workspaceId_userId:actor}}),
     prisma.workspaceMember.findUnique({where:{workspaceId_userId:actor}}),
-    prisma.accountingPeriod.findMany({where:{workspaceId:actor.workspaceId,yearMonth:{gte:`${yearValue}-01`,lte:`${yearValue}-12`}},orderBy:{yearMonth:"asc"}}),
+    prisma.accountingPeriod.findMany({where:{workspaceId:actor.workspaceId,yearMonth:{gte:`${year}-01`,lte:`${year}-12`}},orderBy:{yearMonth:"asc"}}),
   ]);
   const closers=await prisma.user.findMany({where:{id:{in:periods.flatMap(p=>p.closedBy?[p.closedBy]:[])}},select:{id:true,name:true}});
   return {
     workspaceId:actor.workspaceId,canClose:!!member?.isActive&&["ADMIN","OPERATOR"].includes(member.role)&&grant?.canClose===true,
     booksStartDate:workspace.booksStartDate.toISOString().slice(0,10),fiscalYearStartMonth:workspace.fiscalYearStartMonth,fiscalYearStartDay:workspace.fiscalYearStartDay,
-    periods:Array.from({length:12},(_,i)=>`${yearValue}-${String(i+1).padStart(2,"0")}`).filter(month=>month>=workspace.booksStartDate.toISOString().slice(0,7)).map(month=>{
+    periods:Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,"0")}`).filter(month=>month>=workspace.booksStartDate.toISOString().slice(0,7)).map(month=>{
       const info=periodMonth(month,workspace),row=periods.find(p=>p.yearMonth===month);
       return {yearMonth:month,status:row?.closedAt?"closed":"open",closedAt:row?.closedAt?.toISOString()??null,closedBy:row?.closedBy??null,closedByName:row?.closedBy?closers.find(u=>u.id===row.closedBy)?.name??"탈퇴 사용자":null,fiscalYearStart:info.fiscalYearStart,fiscalYearEnd:info.fiscalYearEnd};
     }),

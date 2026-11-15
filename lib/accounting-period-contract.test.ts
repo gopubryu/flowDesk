@@ -16,6 +16,11 @@ test("monthly browser harness uses real auth and verifies close/reopen, required
  for(const token of ["assertSafeIntegrationDatabase", "chromium.launch", "처리 확인", "ACCOUNTING_PERIOD_CLOSED", "ACCOUNTING_PERIOD_REOPENED", "VIEWER", "403", "409"])assert.ok(source.includes(token),token);
  assert.ok(read(".github/workflows/integration-tests.yml").includes("scripts/accounting-period-ui-e2e.ts"));
 });
+test("year list API and UI use the same supported-year validator and explicit bounds",()=>{
+ const server=read("lib/accounting-period-server.ts"),ui=read("app/accounting/periods/page.tsx");
+ assert.ok(server.includes("parsePeriodYear(yearValue)"));
+ for(const token of ["parsePeriodYear(year)","min={PERIOD_YEAR_MIN}","max={PERIOD_YEAR_MAX}","지원 연도"])assert.ok(ui.includes(token),token);
+});
 test("period APIs scope reads and close/reopen via membership guards",()=>{
  for(const file of ["app/api/accounting/periods/route.ts","app/api/accounting/periods/[month]/close/route.ts","app/api/accounting/periods/[month]/reopen/route.ts"]){
   const source=read(file);assert.ok(source.includes("requireResolvedWorkspace"));assert.ok(source.includes("accountingResponseError"));assert.ok(!source.includes("export async function DELETE"));

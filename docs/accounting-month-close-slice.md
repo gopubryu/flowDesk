@@ -63,3 +63,14 @@
 - 마감 해제는 재조회 후에 반영되며, 감사 이력은 AuditLog에 보존된다. 이 슬라이스는 별도 감사 이력 viewer나 권한 관리 화면을 만들지 않는다.
 - 범위 밖: onboarding, opening CSV, recon, evidence, automatic posting, FinanceRecord integration, inventory cost/COGS, Production.
 - 독립 QA·총괄 승인 전 다음 슬라이스로 가지 않는다.
+
+## 승인된 날짜 경계 corrective commit
+
+- 독립 QA가 `9999-02`의 다음 회계연도 10000을 4자리 parser가 거부하는 결함을 재현했다. 이번 수정은 이 날짜 계약만 다룬다.
+- 최소안: 월 마감 지원 연도를 **1900~9998**로 명시한다. 현재 개시일 2027과 일반 업무 연도에 영향이 없고, 직전/다음 회계연도는 1899~9999로 4자리 날짜 계산 범위 안에 남는다. 전역 journal 날짜 parser를 바꾸거나 확장 연도 format을 도입하지 않는다.
+- `parsePeriodYear` 및 MIN/MAX/ERROR를 공통 정의하여 month mutation, year list API, UI validation/min/max/안내가 같은 정책을 쓴다. API도 9999/1899를 명시적 범위 오류400으로 거부한다. UI만 제한하지 않는다.
+- regression RED 실제 결과: 기존 `periodMonth("9999-02")`는 기대한 명시적 지원 범위 오류 대신 `Invalid date`를 던져 assertion 실패. 최소 validator 연결 후 GREEN. 별도로 API/UI 공통 validator contract 및 한국어 범위 안내 RED→GREEN을 실행했다.
+- 경계 테스트: 1900·9998의 12개월, 직전 회계연도1899, 다음 회계연도9999, 4월 시작 FY, 윤년2024-02-29/평년2025-02-28.
+- 기존 runtime block 안에서 year9998 목록200/12개월, year9999·1899 목록400, 9999-02 close/reopen400과 정확한 error body를 추가한다. runtime guard55와 skip 규칙은 바꾸지 않는다.
+- 기존 browser E2E 뒤에 공통 min/max, UI9999 한국어 오류, API9999=400, year9998-12 실제 렌더링 검증을 추가한다.
+- QA note는 별도 잔여 사항으로 유지: Promise.all 경합 테스트의 deterministic barrier 부재, audit 실패 시 realDB rollback injection 미검증. 이번 commit에서 변경하지 않는다.

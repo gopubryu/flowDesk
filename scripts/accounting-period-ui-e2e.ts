@@ -37,6 +37,12 @@ async function main(){
     await json(await request(`/api/journal-entries/${closedDraft.id}/post`,{workspaceId}),200);
     const events=await prisma.auditLog.findMany({where:{workspaceId,resourceId:period.id},orderBy:{createdAt:"asc"}});assert.deepEqual(events.map(e=>e.action),["ACCOUNTING_PERIOD_CLOSED","ACCOUNTING_PERIOD_REOPENED"]);assert.deepEqual(events.map(e=>e.reason),["월별 대사 완료","누락 전표 추가"]);assert.ok(events.every(e=>e.actorUserId===user.id));assert.equal((await prisma.accountingPeriod.findUniqueOrThrow({where:{id:period.id}})).closedAt,null);
     await prisma.workspaceMember.update({where:{workspaceId_userId:{workspaceId,userId:user.id}},data:{role:"VIEWER"}});await page.reload({waitUntil:"networkidle"});await page.getByLabel("조회 연도",{exact:true}).fill("2025");await expect(row.getByRole("button",{name:"월 마감",exact:true})).toBeDisabled();await json(await request("/api/accounting/periods/2025-02/close",{workspaceId,reason:"viewer denied"}),403);await page.screenshot({path:"accounting-ui-period-viewer.png",fullPage:true});
+    const yearInput=page.getByLabel("조회 연도",{exact:true});
+    await expect(yearInput).toHaveAttribute("min","1900");await expect(yearInput).toHaveAttribute("max","9998");
+    await yearInput.fill("9999");await expect(page.getByRole("alert").filter({hasText:"1900~9998"})).toBeVisible();
+    const unsupported=await json(await request(`/api/accounting/periods?workspaceId=${workspaceId}&year=9999`),400);assert.equal(unsupported.error,"Accounting year must be between 1900 and 9998");
+    await yearInput.fill("9998");await expect(page.getByTestId("period-9998-12")).toBeVisible();
+    console.log("accounting period supported-year E2E PASS: shared bounds1900..9998, UI9999 denial, API9999=400, upper-year list rendered");
     console.log("accounting period UI E2E PASS: independent CLOSE, close/reopen reasons/audit, closed draft/post/reversal409, reopened post200, stale grant/VIEWER403");
   }finally{await browser?.close();await prisma.$disconnect();}
 }
