@@ -108,6 +108,7 @@ const nav: NavItem[] = [
     { href: "/accounting", label: "회계 홈", icon: Wallet, exact: true },
     { href: "/accounting/accounts", label: "계정과목", icon: Database, exact: true },
     { href: "/accounting/journals", label: "수동전표", icon: ClipboardList },
+    { href: "/accounting/periods", label: "월 마감", icon: CalendarDays, exact: true },
   ] },
   { href: "/finance", label: "매출·재무", icon: Wallet },
   { href: "/mail", label: "메일", icon: Mail },

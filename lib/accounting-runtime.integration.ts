@@ -254,3 +254,90 @@ test("accounting closed periods allow drafts but refuse posting and reversal unt
   assert.equal(await c.prisma.journalEntry.count({ where: { reversesEntryId: original.id } }), 0);
   await expect(await c.routes.reverse.POST(request({ workspaceId: c.workspaceId, entryDate: "2025-03-01" }), params(original.id)), 201);
 }));
+
+const monthParams = (month = "2025-02") => ({ params: Promise.resolve({ month }) });
+async function periodRoutes() {
+  return { list: await import("../app/api/accounting/periods/route"), close: await import("../app/api/accounting/periods/[month]/close/route"), reopen: await import("../app/api/accounting/periods/[month]/reopen/route") };
+}
+
+test("monthly close API has independent CLOSE grants, required reasons and strict month/year validation", { skip: !enabled }, async () => scenario(async c => {
+  const r = await periodRoutes(), list = () => integrationRequest(`/api/accounting/periods?workspaceId=${c.workspaceId}&year=2025`);
+  c.as(null); await expect(await r.list.GET(list()),401);
+  await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"close"}),monthParams()),401);
+  c.as(c.admin);
+  for(const route of [r.close,r.reopen]) await expect(await route.POST(request({workspaceId:c.workspaceId,reason:"ADMIN without grant"}),monthParams()),403);
+  for(const user of [c.admin,c.operator,c.viewer]) {
+    await grant(c,user.id,true,false);c.as(user);
+    assert.equal((await expect(await r.list.GET(list()),200)).canClose,false);
+    for(const route of [r.close,r.reopen]) await expect(await route.POST(request({workspaceId:c.workspaceId,reason:"denied"}),monthParams()),403);
+  }
+  await grant(c,c.viewer.id,false,true);c.as(c.viewer);
+  await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"viewer grant ignored"}),monthParams()),403);
+  c.as(c.admin);await grant(c,c.admin.id,false,true);
+  for(const month of ["2025-00","2025-13","2025-2","2019-12"]) await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"invalid"}),monthParams(month)),400);
+  await expect(await r.list.GET(integrationRequest(`/api/accounting/periods?workspaceId=${c.workspaceId}&year=25`)),400);
+  await expect(await r.close.POST(request({workspaceId:c.workspaceId}),monthParams()),400);
+  assert.equal(await c.prisma.accountingPeriod.count({where:{workspaceId:c.workspaceId}}),0);
+  const draftRow=await create(c);await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(draftRow.id)),403);
+  await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"CLOSE only permitted"}),monthParams()),200);
+  const result=await expect(await r.list.GET(list()),200);assert.equal(result.canClose,true);assert.equal(result.periods.length,12);
+  const period=result.periods.find((p:{yearMonth:string})=>p.yearMonth==="2025-02");assert.equal(period.status,"closed");assert.equal(period.closedBy,c.admin.id);assert.equal(period.closedByName,c.admin.name);assert.equal(period.fiscalYearStart,"2025-01-01");
+}));
+
+test("monthly close and reopen persist reasons and audit, block posting/reversal but allow drafts then reopen", { skip: !enabled }, async () => scenario(async c => {
+  const r=await periodRoutes();await grant(c,c.admin.id,true,true);
+  const original=await create(c);await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(original.id)),200);
+  const before=await c.prisma.journalEntry.findUniqueOrThrow({where:{id:original.id}});
+  await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"월 대사 확인"}),monthParams()),200);
+  await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"duplicate"}),monthParams()),409);
+  const row=await create(c);await expect(await c.routes.entry.PATCH(request(draft(c,{memo:"closed draft"}),"PATCH"),params(row.id)),200);
+  await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(row.id)),409);
+  await expect(await c.routes.reverse.POST(request({workspaceId:c.workspaceId,entryDate:"2025-02-02"}),params(original.id)),409);
+  assert.equal((await c.prisma.journalEntry.findUniqueOrThrow({where:{id:row.id}})).status,"draft");assert.deepEqual(await c.prisma.journalEntry.findUniqueOrThrow({where:{id:original.id}}),before);
+  const period=await c.prisma.accountingPeriod.findUniqueOrThrow({where:{workspaceId_yearMonth:{workspaceId:c.workspaceId,yearMonth:"2025-02"}}});assert.ok(period.closedAt);assert.equal(period.closedBy,c.admin.id);
+  const closeAudit=await c.prisma.auditLog.findFirst({where:{workspaceId:c.workspaceId,resourceId:period.id,action:"ACCOUNTING_PERIOD_CLOSED"}});assert.ok(closeAudit);assert.equal(closeAudit.reason,"월 대사 확인");assert.equal(closeAudit.actorUserId,c.admin.id);
+  await expect(await r.reopen.POST(request({workspaceId:c.workspaceId}),monthParams()),400);
+  assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_PERIOD_REOPENED"}}),0);
+  await expect(await r.reopen.POST(request({workspaceId:c.workspaceId,reason:"누락 전표 정정"}),monthParams()),200);
+  const after=await c.prisma.accountingPeriod.findUniqueOrThrow({where:{id:period.id}});assert.equal(after.closedAt,null);assert.equal(after.closedBy,null);
+  const reopenAudit=await c.prisma.auditLog.findFirst({where:{workspaceId:c.workspaceId,resourceId:period.id,action:"ACCOUNTING_PERIOD_REOPENED"}});assert.ok(reopenAudit);assert.equal(reopenAudit.reason,"누락 전표 정정");assert.equal(reopenAudit.actorUserId,c.admin.id);assert.ok((reopenAudit.before as {closedAt:string}).closedAt);
+  await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(row.id)),200);
+  await expect(await c.routes.reverse.POST(request({workspaceId:c.workspaceId,entryDate:"2025-02-03"}),params(original.id)),201);
+  await expect(await r.reopen.POST(request({workspaceId:c.workspaceId,reason:"already open"}),monthParams()),409);
+}));
+
+test("monthly close and reopen cannot read or mutate foreign-workspace period or audit records", { skip: !enabled }, async () => scenario(async c => {
+  const r=await periodRoutes();await grant(c,c.admin.id,false,true);
+  const foreign=await c.prisma.accountingPeriod.create({data:{workspaceId:c.workspaceB.id,yearMonth:"2025-02",closedAt:new Date("2025-03-01"),closedBy:"foreign-actor"}});
+  await expect(await r.list.GET(integrationRequest(`/api/accounting/periods?workspaceId=${c.workspaceB.id}&year=2025`)),403);
+  for(const route of [r.close,r.reopen]) await expect(await route.POST(request({workspaceId:c.workspaceB.id,reason:"foreign attempt"}),monthParams()),403);
+  const own=await expect(await r.list.GET(integrationRequest(`/api/accounting/periods?workspaceId=${c.workspaceId}&year=2025`)),200);assert.ok(own.periods.every((p:{status:string})=>p.status==="open"));
+  await expect(await r.reopen.POST(request({workspaceId:c.workspaceId,reason:"no own closed month"}),monthParams()),409);
+  await expect(await r.close.POST(request({workspaceId:c.workspaceId,reason:"own month"}),monthParams()),200);
+  assert.deepEqual(await c.prisma.accountingPeriod.findUniqueOrThrow({where:{id:foreign.id}}),foreign);
+  assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceB.id,resourceType:"AccountingPeriod"}}),0);
+}));
+
+test("concurrent close serializes to one state transition and one persisted audit", { skip: !enabled }, async () => scenario(async c => {
+  const r=await periodRoutes();await grant(c,c.admin.id,false,true);
+  const responses=await Promise.all([1,2].map(()=>r.close.POST(request({workspaceId:c.workspaceId,reason:"concurrent close"}),monthParams())));
+  assert.deepEqual(responses.map(x=>x.status).sort(),[200,409]);for(const response of responses)await expect(response,response.status);
+  assert.equal(await c.prisma.accountingPeriod.count({where:{workspaceId:c.workspaceId,yearMonth:"2025-02",closedAt:{not:null}}}),1);
+  assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_PERIOD_CLOSED"}}),1);
+  // Either serial order is valid: post-before-close succeeds, close-before-post refuses.
+  // Once close returns, no later posting into that month may succeed.
+  await grant(c,c.admin.id,true,true);
+  const entry=await create(c,{entryDate:"2025-03-01"});
+  const [closed,posted]=await Promise.all([
+    r.close.POST(request({workspaceId:c.workspaceId,reason:"close versus post"}),monthParams("2025-03")),
+    c.routes.post.POST(request({workspaceId:c.workspaceId}),params(entry.id)),
+  ]);
+  await expect(closed,200);assert.ok([200,409].includes(posted.status));await expect(posted,posted.status);
+  const result=await c.prisma.journalEntry.findUniqueOrThrow({where:{id:entry.id}});
+  assert.equal(result.status,posted.status===200?"posted":"draft");
+  assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,resourceId:entry.id,action:"JOURNAL_POSTED"}}),posted.status===200?1:0);
+  const finalPeriod=await c.prisma.accountingPeriod.findUniqueOrThrow({where:{workspaceId_yearMonth:{workspaceId:c.workspaceId,yearMonth:"2025-03"}}});assert.ok(finalPeriod.closedAt);
+  const laterDraft=await create(c,{entryDate:"2025-03-02"});
+  await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(laterDraft.id)),409);
+  assert.equal((await c.prisma.journalEntry.findUniqueOrThrow({where:{id:laterDraft.id}})).status,"draft");
+}));
