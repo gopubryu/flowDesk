@@ -51,10 +51,10 @@ async function main() {
     await page.reload({waitUntil:"networkidle"});await expect(page.getByRole("button",{name:"전표 확정",exact:true})).toBeEnabled();
     // A stale enabled control cannot bypass the server; expose exact 403/409 in Korean.
     await prisma.accountingGrant.update({where:{workspaceId_userId:{workspaceId,userId:user.id}},data:{canPost:false}});
-    await page.getByRole("button",{name:"전표 확정",exact:true}).click();await expect(page.getByRole("alert")).toContainText("[403]");await expect(page.getByRole("alert")).toContainText("권한");
+    await page.getByRole("button",{name:"전표 확정",exact:true}).click();await expect(page.getByRole("alert").filter({ hasText: "[403]" })).toContainText("[403]");await expect(page.getByRole("alert").filter({ hasText: "[403]" })).toContainText("권한");
     await prisma.accountingGrant.update({where:{workspaceId_userId:{workspaceId,userId:user.id}},data:{canPost:true}});
     await prisma.accountingPeriod.create({data:{workspaceId,yearMonth:"2025-02",closedAt:new Date(),closedBy:user.id}});
-    await page.getByRole("button",{name:"전표 확정",exact:true}).click();await expect(page.getByRole("alert")).toContainText("[409]");await expect(page.getByRole("alert")).toContainText("마감");
+    await page.getByRole("button",{name:"전표 확정",exact:true}).click();await expect(page.getByRole("alert").filter({ hasText: "[409]" })).toContainText("[409]");await expect(page.getByRole("alert").filter({ hasText: "[409]" })).toContainText("마감");
     await prisma.accountingPeriod.deleteMany({where:{workspaceId,yearMonth:"2025-02"}});
     await page.getByRole("button",{name:"전표 확정",exact:true}).click();await expect(page.getByText("전표가 확정되었습니다.",{exact:true})).toBeVisible();
     await expect(page.getByLabel("차변 1",{exact:true})).toBeDisabled();await expect(page.getByRole("button",{name:"초안 저장",exact:true})).toBeDisabled();
