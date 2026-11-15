@@ -87,6 +87,8 @@ jobs:
         run: npx tsx scripts/accounting-ui-e2e.ts
       - name: Run accounting period browser E2E
         run: npx tsx scripts/accounting-period-ui-e2e.ts
+      - name: Run accounting settings and grants browser E2E
+        run: npx tsx scripts/accounting-admin-ui-e2e.ts
       - name: Upload accounting UI evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -111,9 +113,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # Existing 51 scenarios + 4 separately executed monthly close scenarios.
-          if [ "${passed:-0}" -lt 55 ]; then
-            echo "::error::Expected at least 55 executed integration scenarios, got ${passed:-0}."
+          # Existing 55 scenarios + 6 settings/grants/rejoin scenarios.
+          if [ "${passed:-0}" -lt 61 ]; then
+            echo "::error::Expected at least 61 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit

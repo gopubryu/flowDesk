@@ -80,6 +80,11 @@ export async function POST(request: Request) {
         }
 
         if (membership) {
+          // Inactive rejoin never revives an old accounting grant. Keep reset,
+          // reactivation, audit and invitation consumption in this transaction.
+          const key = { workspaceId: invitation.workspace.id, userId: user.id };
+          const oldGrant = await transaction.accountingGrant.findUnique({ where: { workspaceId_userId: key } });
+          await transaction.accountingGrant.deleteMany({ where: key });
           await transaction.workspaceMember.update({
             where: {
               workspaceId_userId: {
@@ -89,6 +94,13 @@ export async function POST(request: Request) {
             },
             data: { role: invitation.role, isActive: true },
           });
+          await transaction.auditLog.create({ data: {
+            workspaceId: key.workspaceId, actorUserId: user.id,
+            resourceType: "WorkspaceMember", resourceId: user.id,
+            action: "ACCOUNTING_GRANTS_REVOKED_ON_REJOIN", reason: "Inactive member rejoined; fresh explicit accounting grant required",
+            before: { canPost: oldGrant?.canPost ?? false, canClose: oldGrant?.canClose ?? false, isActive: false },
+            after: { canPost: false, canClose: false, isActive: true, role: invitation.role },
+          } });
         } else {
           await transaction.workspaceMember.create({
             data: {

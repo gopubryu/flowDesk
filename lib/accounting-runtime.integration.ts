@@ -351,3 +351,94 @@ test("concurrent close serializes to one state transition and one persisted audi
   await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(laterDraft.id)),409);
   assert.equal((await c.prisma.journalEntry.findUniqueOrThrow({where:{id:laterDraft.id}})).status,"draft");
 }));
+
+async function adminRoutes(){return {settings:await import("../app/api/accounting/settings/route"),grants:await import("../app/api/accounting/grants/route"),accept:await import("../app/api/auth/invitations/accept/route")};}
+const settingsBody=(c:Context,extra:Record<string,unknown>={})=>({workspaceId:c.workspaceId,fiscalYearStartMonth:1,fiscalYearStartDay:1,booksStartDate:"2020-01-01",confirmSettings:true,reason:"설정 확인",...extra});
+const grantBody=(c:Context,targetUserId=c.admin.id,extra:Record<string,unknown>={})=>({workspaceId:c.workspaceId,targetUserId,canPost:true,canClose:true,confirmSelf:targetUserId===c.admin.id,reason:"회계 담당자 지정",...extra});
+async function invite(c:Context,user:WorkspaceFixture["operator"]){
+ const {randomBytes}=await import("node:crypto"),{hashInvitationToken}=await import("./invitation");const token=randomBytes(32).toString("base64url");
+ const row=await c.prisma.invitation.create({data:{workspaceId:c.workspaceId,inviterId:c.admin.id,email:user.email,role:"OPERATOR",tokenHash:hashInvitationToken(token),expiresAt:new Date(Date.now()+3600000)}});return{token,id:row.id};
+}
+
+test("accounting settings/grants enforce ADMIN management and reject foreign, inactive and VIEWER targets",{skip:!enabled},async()=>scenario(async c=>{
+ const r=await adminRoutes(),url=(path:string,id=c.workspaceId)=>integrationRequest(`/api/accounting/${path}?workspaceId=${id}`);
+ c.as(null);await expect(await r.settings.GET(url("settings")),401);await expect(await r.grants.GET(url("grants")),401);await expect(await r.grants.PATCH(request(grantBody(c),"PATCH")),401);
+ for(const user of [c.operator,c.viewer]){c.as(user);await expect(await r.settings.GET(url("settings")),200);await expect(await r.grants.GET(url("grants")),403);await expect(await r.settings.PATCH(request(settingsBody(c),"PATCH")),403);await expect(await r.grants.PATCH(request(grantBody(c),"PATCH")),403);}
+ c.as(c.admin);await expect(await r.settings.PATCH(request(settingsBody(c,{workspaceId:c.workspaceB.id}),"PATCH")),403);await expect(await r.grants.GET(url("grants",c.workspaceB.id)),403);await expect(await r.grants.PATCH(request(grantBody(c,c.operator.id,{workspaceId:c.workspaceB.id}),"PATCH")),403);
+ await expect(await r.grants.PATCH(request(grantBody(c,c.viewer.id),"PATCH")),403);
+ await c.prisma.workspaceMember.delete({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.operator.id}}});
+ const foreign=await c.prisma.workspaceMember.create({data:{workspaceId:c.workspaceB.id,userId:c.operator.id,role:"OPERATOR"}});
+ await expect(await r.grants.PATCH(request(grantBody(c,c.operator.id),"PATCH")),403);assert.deepEqual(await c.prisma.workspaceMember.findUniqueOrThrow({where:{id:foreign.id}}),foreign);
+ await c.prisma.workspaceMember.create({data:{workspaceId:c.workspaceId,userId:c.operator.id,role:"OPERATOR",isActive:false}});
+ await expect(await r.grants.PATCH(request(grantBody(c,c.operator.id),"PATCH")),403);assert.equal(await c.prisma.accountingGrant.count({where:{workspaceId:c.workspaceId}}),0);
+}));
+
+test("explicit self grants audit confirmation, separate POST/CLOSE, and revoke immediately denies posting",{skip:!enabled},async()=>scenario(async c=>{
+ const r=await adminRoutes(),p=await periodRoutes(),row=await create(c);
+ await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(row.id)),403);
+ await expect(await r.grants.PATCH(request(grantBody(c,c.admin.id,{confirmSelf:false}),"PATCH")),400);
+ await expect(await r.grants.PATCH(request(grantBody(c,c.admin.id,{canClose:false}),"PATCH")),200);
+ await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(row.id)),200);
+ await expect(await p.close.POST(request({workspaceId:c.workspaceId,reason:"POST only"}),monthParams()),403);
+ const second=await create(c);
+ await expect(await r.grants.PATCH(request(grantBody(c,c.admin.id,{canPost:false}),"PATCH")),200);
+ await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(second.id)),403);
+ await expect(await p.close.POST(request({workspaceId:c.workspaceId,reason:"CLOSE only"}),monthParams("2025-03")),200);
+ await expect(await r.grants.PATCH(request(grantBody(c,c.admin.id,{canPost:false,canClose:false}),"PATCH")),200);
+ await expect(await p.close.POST(request({workspaceId:c.workspaceId,reason:"revoked"}),monthParams("2025-04")),403);
+ const events=await c.prisma.auditLog.findMany({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_GRANT_CHANGED"}});assert.equal(events.length,3);for(const event of events){assert.equal(event.actorUserId,c.admin.id);assert.equal(event.reason,"회계 담당자 지정");assert.equal((event.after as {selfConfirmed:boolean}).selfConfirmed,true);}
+ assert.equal((await c.prisma.journalEntry.findUniqueOrThrow({where:{id:second.id}})).status,"draft");
+}));
+
+test("explicit settings confirmation and atomic audit lock fiscal/books changes after any posted journal",{skip:!enabled},async()=>scenario(async c=>{
+ const r=await adminRoutes(),get=()=>r.settings.GET(integrationRequest(`/api/accounting/settings?workspaceId=${c.workspaceId}`));
+ assert.equal((await expect(await get(),200)).confirmed,false);
+ const before=await c.prisma.workspace.findUniqueOrThrow({where:{id:c.workspaceId}});
+ for(const extra of [{confirmSettings:false},{fiscalYearStartMonth:2,fiscalYearStartDay:29},{booksStartDate:"2025-02-30"}])await expect(await r.settings.PATCH(request(settingsBody(c,extra),"PATCH")),400);
+ assert.deepEqual(await c.prisma.workspace.findUniqueOrThrow({where:{id:c.workspaceId}}),before);
+ const valid=settingsBody(c,{fiscalYearStartMonth:4,booksStartDate:"2021-01-01"});await expect(await r.settings.PATCH(request(valid,"PATCH")),200);
+ assert.equal((await expect(await get(),200)).confirmed,true);await grant(c);const row=await create(c);await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(row.id)),200);
+ const snapshot=await c.prisma.workspace.findUniqueOrThrow({where:{id:c.workspaceId}});
+ for(const extra of [{booksStartDate:"2022-01-01"},{fiscalYearStartMonth:1},{fiscalYearStartDay:2}])await expect(await r.settings.PATCH(request({...valid,...extra},"PATCH")),409);
+ assert.deepEqual(await c.prisma.workspace.findUniqueOrThrow({where:{id:c.workspaceId}}),snapshot);
+ await expect(await r.settings.PATCH(request(valid,"PATCH")),200);
+ const events=await c.prisma.auditLog.findMany({where:{workspaceId:c.workspaceId,resourceType:"AccountingSettings"}});assert.equal(events.length,2);assert.ok(events.some(e=>e.action==="ACCOUNTING_SETTINGS_UPDATED"));assert.ok(events.some(e=>e.action==="ACCOUNTING_SETTINGS_CONFIRMED"));assert.ok(events.every(e=>e.actorUserId===c.admin.id&&e.reason===valid.reason));
+}));
+
+test("inactive rejoin clears only own dormant grants, audits reset and requires fresh explicit regrant",{skip:!enabled},async()=>scenario(async c=>{
+ const r=await adminRoutes(),p=await periodRoutes();await grant(c,c.operator.id,true,true);
+ await c.prisma.workspaceMember.update({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.operator.id}},data:{isActive:false}});
+ await c.prisma.workspaceMember.create({data:{workspaceId:c.workspaceB.id,userId:c.operator.id,role:"OPERATOR"}});
+ const foreign=await c.prisma.accountingGrant.create({data:{workspaceId:c.workspaceB.id,userId:c.operator.id,canPost:true,canClose:true}});
+ const invitation=await invite(c,c.operator);c.as(c.operator);await expect(await r.accept.POST(request({token:invitation.token})),200);
+ assert.equal(await c.prisma.accountingGrant.findUnique({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.operator.id}}}),null);
+ assert.deepEqual(await c.prisma.accountingGrant.findUniqueOrThrow({where:{id:foreign.id}}),foreign);
+ const member=await c.prisma.workspaceMember.findUniqueOrThrow({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.operator.id}}});assert.equal(member.isActive,true);
+ const reset=await c.prisma.auditLog.findFirst({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_GRANTS_REVOKED_ON_REJOIN"}});assert.ok(reset);assert.equal(reset.actorUserId,c.operator.id);assert.equal((reset.before as {canPost:boolean}).canPost,true);assert.equal((reset.after as {canClose:boolean}).canClose,false);
+ const row=await create(c);await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(row.id)),403);await expect(await p.close.POST(request({workspaceId:c.workspaceId,reason:"old grant denied"}),monthParams()),403);
+ c.as(c.admin);await expect(await r.grants.PATCH(request(grantBody(c,c.operator.id),"PATCH")),200);c.as(c.operator);
+ await expect(await c.routes.post.POST(request({workspaceId:c.workspaceId}),params(row.id)),200);await expect(await p.close.POST(request({workspaceId:c.workspaceId,reason:"fresh grant"}),monthParams("2025-03")),200);
+}));
+
+test("real database audit failure rolls back rejoin membership, grant reset and invitation consumption",{skip:!enabled},async()=>scenario(async c=>{
+ const r=await adminRoutes();await grant(c,c.operator.id,true,true);await c.prisma.workspaceMember.update({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.operator.id}},data:{isActive:false}});
+ const invitation=await invite(c,c.operator),key={workspaceId:c.workspaceId,userId:c.operator.id};
+ const before=await c.prisma.workspaceMember.findUniqueOrThrow({where:{workspaceId_userId:key}}),old=await c.prisma.accountingGrant.findUniqueOrThrow({where:{workspaceId_userId:key}});
+ assert.match(c.workspaceId,/^[A-Za-z0-9_-]+$/);const name=`accounting_fail_${c.suffix.replace(/[^A-Za-z0-9]/g,"")}`;
+ // Test-only DDL on the allowlisted ephemeral DB, not an application schema/migration.
+ await c.prisma.$executeRawUnsafe(`CREATE FUNCTION "${name}"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."workspaceId" = '${c.workspaceId}' AND NEW.action = 'ACCOUNTING_GRANTS_REVOKED_ON_REJOIN' THEN RAISE EXCEPTION 'Injected accounting rejoin audit failure'; END IF; RETURN NEW; END; $$`);
+ try{
+  await c.prisma.$executeRawUnsafe(`CREATE TRIGGER "${name}" BEFORE INSERT ON "AuditLog" FOR EACH ROW EXECUTE FUNCTION "${name}"()`);
+  try{c.as(c.operator);await assert.rejects(()=>r.accept.POST(request({token:invitation.token})),error=>error instanceof Error&&error.message.includes("Injected accounting rejoin audit failure"));}finally{await c.prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${name}" ON "AuditLog"`);}
+ }finally{await c.prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${name}"()`);}
+ assert.deepEqual(await c.prisma.workspaceMember.findUniqueOrThrow({where:{workspaceId_userId:key}}),before);assert.deepEqual(await c.prisma.accountingGrant.findUniqueOrThrow({where:{workspaceId_userId:key}}),old);
+ assert.equal((await c.prisma.invitation.findUniqueOrThrow({where:{id:invitation.id}})).acceptedAt,null);assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_GRANTS_REVOKED_ON_REJOIN"}}),0);
+}));
+
+test("new invitation acceptance has no grant and active-member refusal preserves existing grant",{skip:!enabled},async()=>scenario(async c=>{
+ const r=await adminRoutes();await c.prisma.workspaceMember.delete({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.viewer.id}}});
+ const fresh=await invite(c,c.viewer);c.as(c.viewer);await expect(await r.accept.POST(request({token:fresh.token})),200);
+ assert.equal(await c.prisma.accountingGrant.findUnique({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.viewer.id}}}),null);
+ await grant(c,c.operator.id,true,true);const old=await c.prisma.accountingGrant.findUniqueOrThrow({where:{workspaceId_userId:{workspaceId:c.workspaceId,userId:c.operator.id}}});const active=await invite(c,c.operator);c.as(c.operator);await expect(await r.accept.POST(request({token:active.token})),409);
+ assert.deepEqual(await c.prisma.accountingGrant.findUniqueOrThrow({where:{id:old.id}}),old);assert.equal((await c.prisma.invitation.findUniqueOrThrow({where:{id:active.id}})).acceptedAt,null);
+}));
