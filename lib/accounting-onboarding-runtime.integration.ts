@@ -47,15 +47,54 @@ test("known positive cash creates only balanced manual draft and leaves accounti
  assert.deepEqual(await expect(await c.apply(payload(c,p)),200),result);await expect(await c.apply(payload(c,p,{requestKey:"onboarding-test-request-B"})),409);await expect(await c.apply(payload(c,p,{reason:"다른 사유"})),409);assert.equal(await c.prisma.journalEntry.count({where:{workspaceId:c.workspaceId}}),1);assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_START_PREPARED"}}),1);
 }));
 test("bank borrowing creates only the two requested semantics and same-workspace draft FK rejects foreign result",{skip:!enabled},()=>scenario(async c=>{
- await confirmed(c);const input=funded();input.lines[0].kind="bank";input.lines[1].kind="borrowing";input.accounts=(["asset.bank","liability.borrowings"] as const).map(key=>({key,code:semanticTemplates[key].code,name:semanticTemplates[key].name,accountId:null,consent:false}));await expect(await c.save(input),200);const p=await expect(await c.preview(1),200);const responses=await Promise.all([c.apply(payload(c,p)),c.apply(payload(c,p))]);const result=await expect(responses[0],200);assert.deepEqual(await expect(responses[1],200),result);
+ await confirmed(c);const grants=await c.prisma.accountingGrant.findMany({where:{workspaceId:c.workspaceId}});const input=funded();input.lines[0].kind="bank";input.lines[1].kind="borrowing";input.accounts=(["asset.bank","liability.borrowings"] as const).map(key=>({key,code:semanticTemplates[key].code,name:semanticTemplates[key].name,accountId:null,consent:false}));await expect(await c.save(input),200);const p=await expect(await c.preview(1),200);const responses=await Promise.all([c.apply(payload(c,p)),c.apply(payload(c,p))]);const result=await expect(responses[0],200);assert.deepEqual(await expect(responses[1],200),result);
+ // B1 result assertions begin (also exercised by the isolated assertion probe).
+ assert.equal(result.outcome,"manual_draft");assert.equal(typeof result.draftEntryId,"string");assert.ok(result.draftEntryId);
+ // B1 result assertions end.
+ const entry=await c.prisma.journalEntry.findUniqueOrThrow({where:{id:result.draftEntryId},include:{lines:{orderBy:{position:"asc"},include:{account:true}}}});
+ // B1 persisted journal assertions begin.
+ assert.equal(entry.id,result.draftEntryId);assert.equal(entry.workspaceId,c.workspaceId);assert.equal(entry.source,"manual");assert.equal(entry.status,"draft");assert.equal(entry.entryDate.toISOString().slice(0,10),"2025-01-02");assert.equal(entry.lines.length,2);
+ assert.deepEqual(entry.lines.map(l=>[l.account.semanticKey,l.debit.toFixed(0),l.credit.toFixed(0)]),[["asset.bank","999999999999999999","0"],["liability.borrowings","0","999999999999999999"]]);
+ assert.equal(entry.lines.reduce((sum,l)=>sum+BigInt(l.debit.toFixed(0))-BigInt(l.credit.toFixed(0)),BigInt(0)),BigInt(0));
+ // B1 persisted journal assertions end.
+ assert.equal(await c.prisma.journalEntry.count({where:{workspaceId:c.workspaceId}}),1);assert.deepEqual(await c.prisma.accountingGrant.findMany({where:{workspaceId:c.workspaceId}}),grants);
  assert.deepEqual((await c.prisma.glAccount.findMany({where:{workspaceId:c.workspaceId}})).map(a=>a.semanticKey).sort(),["asset.bank","liability.borrowings"].sort());assert.equal(await c.prisma.journalEntry.count({where:{workspaceId:c.workspaceId,status:"posted"}}),0);
  const foreign=await c.prisma.journalEntry.create({data:{workspaceId:c.workspaceB.id,entryDate:new Date("2025-01-02"),source:"manual",status:"draft"}});
  await assert.rejects(()=>c.prisma.accountingOnboarding.update({where:{workspaceId:c.workspaceId},data:{draftEntryId:foreign.id}}),e=>!!e&&typeof e==="object"&&"code" in e&&e.code==="P2003");assert.equal((await c.prisma.accountingOnboarding.findUniqueOrThrow({where:{workspaceId:c.workspaceId}})).draftEntryId,result.draftEntryId);
 }));
 test("unsupported and B paths persist and resume without coercing unknown assets to zero",{skip:!enabled},()=>scenario(async c=>{
  await confirmed(c);let rev=0;
- for(const patch of [{hasExistingBooks:"yes"},{hadBusinessBeforeBooksStart:"yes"},{operatedBeforeOpeningDate:"yes"},{hasExistingBooks:"unknown"},{legalForm:"corporation"},{taxRegime:"simplified"},{taxRegime:"exempt"},{taxRegime:"mixed"},{domesticDistribution:"unknown"},{zeroConfirmed:false},{zeroConfirmed:false,lines:[{...funded().lines[0],kind:"merchandise",amount:null,valuationStatus:"pending"}]},{zeroConfirmed:false,lines:funded().lines.map(l=>({...l,actualEventDate:"2019-01-01"}))},{zeroConfirmed:false,lines:funded().lines.map((l,i)=>({...l,actualEventDate:i?"2025-01-03":"2025-01-02"}))}]){
-  const saved=await expect(await c.save({...zero(),...patch},rev++),200);assert.ok(["migration_required","review_required"].includes(saved.status));const p=await expect(await c.preview(rev),200);assert.equal(p.canApply,false);assert.ok(p.reasons.length);await expect(await c.apply(payload(c,p)),409);assert.deepEqual((await expect(await get(c),200)).state.input,parseOnboarding({...zero(),...patch}));
+ const cases:{name:string;patch:Record<string,unknown>;expectedStatus:"migration_required"|"review_required"}[]=[
+  {name:"existing books",patch:{hasExistingBooks:"yes"},expectedStatus:"migration_required"},
+  {name:"business before books start",patch:{hadBusinessBeforeBooksStart:"yes"},expectedStatus:"migration_required"},
+  {name:"business before opening",patch:{operatedBeforeOpeningDate:"yes"},expectedStatus:"migration_required"},
+  {name:"unknown books",patch:{hasExistingBooks:"unknown"},expectedStatus:"review_required"},
+  {name:"unknown business before books start",patch:{hadBusinessBeforeBooksStart:"unknown"},expectedStatus:"review_required"},
+  {name:"unknown business before opening",patch:{operatedBeforeOpeningDate:"unknown"},expectedStatus:"review_required"},
+  {name:"corporation",patch:{legalForm:"corporation"},expectedStatus:"review_required"},
+  {name:"unknown legal form",patch:{legalForm:"unknown"},expectedStatus:"review_required"},
+  {name:"simplified tax",patch:{taxRegime:"simplified"},expectedStatus:"review_required"},
+  {name:"exempt tax",patch:{taxRegime:"exempt"},expectedStatus:"review_required"},
+  {name:"mixed tax",patch:{taxRegime:"mixed"},expectedStatus:"review_required"},
+  {name:"unknown tax",patch:{taxRegime:"unknown"},expectedStatus:"review_required"},
+  {name:"unsupported distribution",patch:{domesticDistribution:"no"},expectedStatus:"review_required"},
+  {name:"unknown distribution",patch:{domesticDistribution:"unknown"},expectedStatus:"review_required"},
+  {name:"missing opening date",patch:{openingDate:null},expectedStatus:"review_required"},
+  {name:"incomplete no-input confirmation",patch:{zeroConfirmed:false},expectedStatus:"review_required"},
+  {name:"unknown inventory valuation",patch:{zeroConfirmed:false,lines:[{...funded().lines[0],kind:"merchandise",amount:null,valuationStatus:"pending"}]},expectedStatus:"review_required"},
+  {name:"complex fixed asset",patch:{zeroConfirmed:false,lines:[{...funded().lines[0],kind:"fixed_asset"}]},expectedStatus:"review_required"},
+  {name:"event before books start",patch:{zeroConfirmed:false,lines:funded().lines.map(l=>({...l,actualEventDate:"2019-01-01"}))},expectedStatus:"review_required"},
+  {name:"multiple event dates",patch:{zeroConfirmed:false,lines:funded().lines.map((l,i)=>({...l,actualEventDate:i?"2025-01-03":"2025-01-02"}))},expectedStatus:"review_required"},
+ ];
+ for(const {name,patch,expectedStatus} of cases){
+  const saved=await expect(await c.save({...zero(),...patch},rev++),200);const p=await expect(await c.preview(rev),200);assert.equal(p.status,expectedStatus,name);assert.equal(p.canApply,false);assert.ok(p.reasons.length);
+  const before=await c.prisma.accountingOnboarding.findUniqueOrThrow({where:{workspaceId:c.workspaceId}});await expect(await c.apply(payload(c,p)),409);assert.deepEqual(await c.prisma.accountingOnboarding.findUniqueOrThrow({where:{workspaceId:c.workspaceId}}),before);
+  const resumed=await expect(await get(c),200);
+  // B2 exact persisted status assertions begin.
+  assert.equal(saved.status,expectedStatus,name+" save status");assert.equal(resumed.state.status,expectedStatus,name+" persisted GET status");
+  // B2 exact persisted status assertions end.
+  assert.deepEqual(resumed.state.input,parseOnboarding({...zero(),...patch}));
+  assert.equal(await c.prisma.glAccount.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.journalEntry.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.journalLine.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_START_PREPARED"}}),0);
  }
  assert.equal(await c.prisma.glAccount.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.journalEntry.count({where:{workspaceId:c.workspaceId}}),0);
 }));
