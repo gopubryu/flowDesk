@@ -83,11 +83,30 @@ test("current settings confirmation and preview freshness are revalidated with s
 }));
 test("database row-lock barrier proves concurrent apply has one winner and one prepared conflict",{skip:!enabled},()=>scenario(async c=>{
  await confirmed(c);await expect(await c.save(zero()),200);const p=await expect(await c.preview(1),200);
+ assert.equal(process.env.CI,"true","the lock observer is restricted to disposable CI PostgreSQL");assert.equal(process.env.INTEGRATION_TEST,"1");
+ assertSafeIntegrationDatabase(process.env.TEST_DATABASE_URL,process.env.DATABASE_URL);
+ const {PrismaClient}=await import("@prisma/client"),observerUrl=new URL(process.env.TEST_DATABASE_URL!);observerUrl.searchParams.set("connection_limit","1");
+ // A separate one-connection pool observes the holder plus both apply writers;
+ // it must never compete for the application pool's three occupied connections.
+ const observer=new PrismaClient({datasources:{db:{url:observerUrl.toString()}}});
  let release!:()=>void,locked!:()=>void;const unlocked=new Promise<void>(r=>release=r),ready=new Promise<void>(r=>locked=r);
- const blocker=c.prisma.$transaction(async tx=>{await tx.$queryRaw`SELECT "workspaceId" FROM "AccountingOnboarding" WHERE "workspaceId"=${c.workspaceId} FOR UPDATE`;locked();await unlocked;},{timeout:20000});await ready;
- const first=c.apply(payload(c,p)),second=c.apply(payload(c,p,{requestKey:"onboarding-test-request-B"}));
- try{const end=Date.now()+10000;let waiting=0;while(Date.now()<end){const rows=await c.prisma.$queryRaw<{count:bigint}[]>`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%UPDATE%AccountingOnboarding%'`;waiting=Number(rows[0].count);if(waiting>=2)break;await new Promise(r=>setTimeout(r,25));}assert.ok(waiting>=2,"both apply transactions must reach the locked CAS update before releasing barrier");}finally{release();await blocker;}
- const responses=await Promise.all([first,second]);assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);for(const response of responses)await expect(response,response.status);assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_START_PREPARED"}}),1);assert.equal((await c.prisma.accountingOnboarding.findUniqueOrThrow({where:{workspaceId:c.workspaceId}})).revision,2);
+ let blocker:Promise<unknown>|undefined,primary:unknown;const requests:Promise<Response>[]=[];
+ try{
+  await observer.$connect();
+  blocker=c.prisma.$transaction(async tx=>{await tx.$queryRaw`SELECT "workspaceId" FROM "AccountingOnboarding" WHERE "workspaceId"=${c.workspaceId} FOR UPDATE`;locked();await unlocked;},{timeout:20000});
+  await Promise.race([ready,blocker.then(()=>{throw new Error("lock holder ended before the observation barrier");})]);
+  requests.push(c.apply(payload(c,p)),c.apply(payload(c,p,{requestKey:"onboarding-test-request-B"})));
+  // Attach rejection handlers immediately; all requests are drained in finally.
+  const completed=Promise.allSettled(requests);
+  try{const end=Date.now()+10000;let waiting=0;while(Date.now()<end){const rows=await observer.$queryRaw<{count:bigint}[]>`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%UPDATE%AccountingOnboarding%'`;waiting=Number(rows[0].count);if(waiting>=2)break;await new Promise(r=>setTimeout(r,25));}assert.ok(waiting>=2,"both apply transactions must reach the locked CAS update before releasing barrier");}finally{release();await blocker;}
+  await completed;const responses=await Promise.all(requests);assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);for(const response of responses)await expect(response,response.status);
+  assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_START_PREPARED"}}),1);
+  const state=await c.prisma.accountingOnboarding.findUniqueOrThrow({where:{workspaceId:c.workspaceId}});assert.equal(state.revision,2);assert.equal(state.status,"prepared");assert.equal(state.outcome,"zero_no_journal");assert.equal(state.draftEntryId,null);
+  assert.equal(await c.prisma.glAccount.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.journalEntry.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.journalLine.count({where:{workspaceId:c.workspaceId}}),0);
+ }catch(e){primary=e;}finally{
+  release();const settled=await Promise.allSettled([...(blocker?[blocker]:[]),...requests]);const errors=settled.flatMap(r=>r.status==="rejected"?[r.reason]:[]);
+  try{await observer.$disconnect();}catch(e){errors.push(e);}const error=combineIntegrationErrors(primary,errors);if(error)throw error;
+ }
 }));
 test("real database audit and journal failure roll back semantic binding accounts draft and state",{skip:!enabled},()=>scenario(async c=>{
  await confirmed(c);const existing=await c.prisma.glAccount.create({data:{workspaceId:c.workspaceId,code:"MY_CASH",name:"원래 현금",class:"asset",normalBalance:"debit"}});const input=funded();input.accounts[0]={...input.accounts[0],accountId:existing.id,consent:true};await expect(await c.save(input),200);const p=await expect(await c.preview(1),200);
