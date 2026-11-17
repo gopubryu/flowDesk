@@ -63,6 +63,7 @@ enum WorkspaceRole {
 }
 
 model Workspace {
+  accountingOnboarding AccountingOnboarding?
   fiscalYearStartMonth Int @default(1)
   fiscalYearStartDay Int @default(1)
   booksStartDate DateTime @default("2027-01-01T00:00:00.000Z") @db.Date
@@ -709,6 +710,8 @@ enum JournalStatus {
 }
 
 model GlAccount {
+  semanticKey String?
+  @@unique([workspaceId, semanticKey])
   id String @id @default(cuid())
   workspaceId String
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
@@ -743,6 +746,7 @@ model AccountingGrant {
 }
 
 model JournalEntry {
+  onboardingResult AccountingOnboarding?
   id String @id @default(cuid())
   workspaceId String
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
@@ -781,6 +785,26 @@ model JournalLine {
   @@index([workspaceId, accountId])
   @@index([workspaceId, vendorId])
   @@unique([entryId, position])
+}
+
+model AccountingOnboarding {
+  workspaceId String @id
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  schemaVersion Int
+  revision Int
+  status String
+  input Json
+  settingsSnapshot Json
+  outcome String?
+  templateVersion String?
+  appliedRequestKey String?
+  appliedPayloadDigest String?
+  draftEntryId String? @unique
+  draftEntry JournalEntry? @relation(fields: [workspaceId, draftEntryId], references: [workspaceId, id], onDelete: Restrict)
+  preparedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([workspaceId, draftEntryId])
 }
 
 model AccountingPeriod {

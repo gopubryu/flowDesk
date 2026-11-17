@@ -8,6 +8,8 @@ on:
   pull_request:
     paths:
       - "app/api/**"
+      - "app/accounting/**"
+      - "scripts/accounting-*.ts"
       - "lib/**"
       - "prisma/**"
       - "package.json"
@@ -53,6 +55,8 @@ jobs:
       AUTH_E2E_BASE_URL: http://127.0.0.1:3100
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -61,6 +65,8 @@ jobs:
       - name: Install Chromium for UI E2E
         run: npx playwright install --with-deps chromium
       - run: npx prisma migrate deploy
+      - name: Verify additive accounting onboarding upgrade from approved base
+        run: npx tsx scripts/accounting-onboarding-upgrade.ts
       - run: npm test
       - run: npm run build
       - name: Start HTTP server for auth cookie E2E
@@ -89,6 +95,8 @@ jobs:
         run: npx tsx scripts/accounting-period-ui-e2e.ts
       - name: Run accounting settings and grants browser E2E
         run: npx tsx scripts/accounting-admin-ui-e2e.ts
+      - name: Run accounting onboarding browser E2E
+        run: npx tsx scripts/accounting-onboarding-ui-e2e.ts
       - name: Upload accounting UI evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -113,9 +121,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # Existing 55 scenarios + 6 settings/grants/rejoin scenarios.
-          if [ "${passed:-0}" -lt 61 ]; then
-            echo "::error::Expected at least 61 executed integration scenarios, got ${passed:-0}."
+          # Existing 61 + 10 onboarding scenarios; exact pass count must be read from CI.
+          if [ "${passed:-0}" -lt 71 ]; then
+            echo "::error::Expected at least 71 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit

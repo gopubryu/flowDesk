@@ -5,6 +5,7 @@ import { authError } from "@/lib/master-data-server";
 import { ForbiddenError } from "@/lib/workspace-auth";
 import { AccountingError, assertJournalTransition, assertPostingAllowed, dateOnly, object, parseAccount, parseJournal, reverseLines, validateEntry, type ParsedJournal } from "./accounting-domain";
 import { retryAccountingTransaction } from "./accounting-retry";
+import { assertSemanticAccount } from "./accounting-onboarding";
 
 export type AccountingActor = { workspaceId: string; userId: string };
 export const entryInclude = {
@@ -66,19 +67,26 @@ export async function getJournal(workspaceId: string, id: string) {
 }
 
 export async function saveAccount(actor: AccountingActor, value: unknown, id?: string) {
-  return transaction(async tx => {
+  return transaction(tx => saveAccountInTransaction(tx, actor, value, id));
+}
+
+export async function saveAccountInTransaction(tx: Prisma.TransactionClient, actor: AccountingActor, value: unknown, id?: string) {
     await authorizeWrite(tx, actor);
-    if (id && !await tx.glAccount.findFirst({ where: { workspaceId: actor.workspaceId, id } })) throw new AccountingError("Not found", 404);
+    const current = id ? await tx.glAccount.findFirst({ where: { workspaceId: actor.workspaceId, id } }) : null;
+    if (id && !current) throw new AccountingError("Not found", 404);
     const data = parseAccount(value);
+    if (current?.semanticKey) assertSemanticAccount(current.semanticKey, data);
     const row = id ? await tx.glAccount.update({ where: { workspaceId_id: { workspaceId: actor.workspaceId, id } }, data })
       : await tx.glAccount.create({ data: { ...data, workspaceId: actor.workspaceId } });
     await audit(tx, actor, id ? "ACCOUNT_UPDATED" : "ACCOUNT_CREATED", "GlAccount", row.id, { code: row.code, active: row.active });
     return row;
-  });
 }
 
 export async function saveDraft(actor: AccountingActor, value: unknown, id?: string) {
-  return transaction(async tx => {
+  return transaction(tx => saveDraftInTransaction(tx, actor, value, id));
+}
+
+export async function saveDraftInTransaction(tx: Prisma.TransactionClient, actor: AccountingActor, value: unknown, id?: string) {
     await authorizeWrite(tx, actor);
     if (id) {
       const current = await tx.journalEntry.findFirst({ where: { workspaceId: actor.workspaceId, id } });
@@ -94,7 +102,6 @@ export async function saveDraft(actor: AccountingActor, value: unknown, id?: str
       : await tx.journalEntry.create({ data: { ...data, workspaceId: actor.workspaceId, source: "manual", status: "draft" }, include: entryInclude });
     await audit(tx, actor, id ? "JOURNAL_DRAFT_UPDATED" : "JOURNAL_DRAFT_CREATED", "JournalEntry", row.id, { status: row.status, entryDate: row.entryDate.toISOString().slice(0, 10) });
     return serializeJournal(row);
-  });
 }
 
 export async function postJournal(actor: AccountingActor, id: string) {

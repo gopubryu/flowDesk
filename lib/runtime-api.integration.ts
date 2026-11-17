@@ -1,4 +1,5 @@
 import "./accounting-runtime.integration";
+import "./accounting-onboarding-runtime.integration";
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { assertSafeIntegrationDatabase } from "./test-db-safety";
