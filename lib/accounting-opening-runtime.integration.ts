@@ -59,8 +59,21 @@ test("opening CSV denies unauthorized or unsupported state and invalid files wit
  const closedBefore=await openingState(prisma,workspaceId),closedLedger=await c.ledger();
  const closed=await json(await c.send(),200);assert.equal(closed.applicable,false);assert.equal(closed.preview,null);assert.ok(closed.errors.some((e:{code:string})=>e.code==="PERIOD_CLOSED"));
  assert.deepEqual(await openingState(prisma,workspaceId),closedBefore);assert.deepEqual(await c.ledger(),closedLedger);
- await prisma.accountingOnboarding.update({where:{workspaceId},data:{status:"review_required"}});
- const reviewBefore=await openingState(prisma,workspaceId),reviewLedger=await c.ledger();
- assert.ok((await json(await c.send(),409)).error);
- assert.deepEqual(await openingState(prisma,workspaceId),reviewBefore);assert.deepEqual(await c.ledger(),reviewLedger);assert.deepEqual(await openingState(prisma,foreign),foreignBefore);
+ // Reopen the fixture so this exact input can pass except for the onboarding gate.
+ await prisma.accountingPeriod.delete({where:{workspaceId_yearMonth:{workspaceId,yearMonth:"2025-01"}}});
+ const controlBefore=await openingState(prisma,workspaceId),controlLedger=await c.ledger();
+ assert.equal(controlBefore.onboarding?.status,"migration_required");
+ assert.equal((await json(await c.send(),200)).applicable,true);
+ assert.deepEqual(await openingState(prisma,workspaceId),controlBefore);assert.deepEqual(await c.ledger(),controlLedger);
+ for(const status of ["review_required","prepared","collecting",null] as const){
+  if(status===null)await prisma.accountingOnboarding.delete({where:{workspaceId}});
+  else await prisma.accountingOnboarding.update({where:{workspaceId},data:{status}});
+  const label=status??"missing onboarding row";
+  const snapshot=async()=>({own:await openingState(prisma,workspaceId),foreign:await openingState(prisma,foreign),ledger:await c.ledger()});
+  const before=await snapshot();assert.equal(before.own.onboarding?.status??null,status,label);
+  const response=await c.send();assert.equal(response.status,409,label);
+  assert.deepEqual(await json(response,409),{error:"이관 검토 상태에서만 CSV를 검증할 수 있습니다."},label);
+  assert.deepEqual(await snapshot(),before,label);
+ }
+ assert.deepEqual(await openingState(prisma,foreign),foreignBefore);
 }));
