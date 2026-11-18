@@ -34,7 +34,7 @@ async function audit(tx:Prisma.TransactionClient,actor:AccountingActor,action:st
 export async function readOnboarding(actor:AccountingActor){return transaction(async tx=>{
  const m=await authorize(tx,actor,false),w=await tx.workspace.findUniqueOrThrow({where:{id:actor.workspaceId}}),row=await tx.accountingOnboarding.findUnique({where:{workspaceId:actor.workspaceId},include:{draftEntry:{select:{status:true}}}});
  const accounts=await tx.glAccount.findMany({where:{workspaceId:actor.workspaceId},orderBy:{code:"asc"},select:{id:true,code:true,name:true,semanticKey:true,class:true,normalBalance:true,vatType:true,active:true,partnerRequired:true}});
- return{workspaceId:actor.workspaceId,workspaceName:w.name,canManage:m.role==="ADMIN",settings:await settings(tx,actor.workspaceId),accounts,state:row?{...result(row),input:parseOnboarding(row.input),draftStatus:row.draftEntry?.status??null}:null};
+ return{workspaceId:actor.workspaceId,workspaceName:w.name,canManage:m.role==="ADMIN",canPreviewOpeningCsv:m.role==="ADMIN"||m.role==="OPERATOR",settings:await settings(tx,actor.workspaceId),accounts,state:row?{...result(row),input:parseOnboarding(row.input),draftStatus:row.draftEntry?.status??null}:null};
 });}
 export async function saveOnboarding(actor:AccountingActor,value:unknown){
  const b=strict(value,["workspaceId","expectedRevision","input"]),expectedRevision=revision(b.expectedRevision),input=parseOnboarding(b.input);

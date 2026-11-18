@@ -1,3 +1,4 @@
+import "./accounting-opening-runtime.integration";
 import "./accounting-ledger-runtime.integration";
 import "./accounting-runtime.integration";
 import "./accounting-onboarding-runtime.integration";
