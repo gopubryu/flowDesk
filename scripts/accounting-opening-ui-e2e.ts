@@ -23,26 +23,29 @@ async function latePreview(page:Page,card:Locator,good:OpeningResult,phase:"fetc
   let count=0,release!:()=>void,oldSignal:AbortSignal|undefined;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   const marker=document.createElement("output");marker.id="opening-test-race";marker.hidden=true;document.body.append(marker);
-  const response=(body:unknown)=>new Response(JSON.stringify(body),{headers:{"content-type":"application/json"}});
-  const afterGate=async()=>{
-   marker.dataset.waiting=phase;
-   await gate;
-   marker.dataset.delivered=phase;
-   return old;
+  // Method syntax avoids tsx's Node-scoped __name helper in the serialized callback.
+  const fixture={
+   response(body:unknown){return new Response(JSON.stringify(body),{headers:{"content-type":"application/json"}});},
+   async afterGate(){
+    marker.dataset.waiting=phase;
+    await gate;
+    marker.dataset.delivered=phase;
+    return old;
+   },
+   async fetch(input:RequestInfo|URL,init?:RequestInit){
+    if(typeof input!=="string"||!input.startsWith(`${path}?`)||init?.method!=="POST")return original.call(window,input,init);
+    count++;marker.dataset.count=String(count);
+    if(count!==1)return fixture.response(good);
+    oldSignal=init.signal??undefined;
+    oldSignal?.addEventListener("abort",()=>{marker.dataset.aborted="yes";},{once:true});
+    if(phase==="fetch"){
+     const first=fixture.response(await fixture.afterGate()),json=first.json.bind(first);
+     first.json=()=>{marker.dataset.oldBodyRead="yes";return json();};return first;
+    }
+    const first=fixture.response(old);first.json=fixture.afterGate;return first;
+   },
   };
-  const testFetch:typeof fetch=async function(input,init){
-   if(typeof input!=="string"||!input.startsWith(`${path}?`)||init?.method!=="POST")return original.call(window,input,init);
-   count++;marker.dataset.count=String(count);
-   if(count!==1)return response(good);
-   oldSignal=init.signal??undefined;
-   oldSignal?.addEventListener("abort",()=>{marker.dataset.aborted="yes";},{once:true});
-   if(phase==="fetch"){
-    const first=response(await afterGate()),json=first.json.bind(first);
-    first.json=()=>{marker.dataset.oldBodyRead="yes";return json();};return first;
-   }
-   const first=response(old);first.json=afterGate;return first;
-  };
-  window.fetch=testFetch;
+  window.fetch=fixture.fetch;
   marker.addEventListener("release",release);
   marker.addEventListener("restore",()=>{release();window.fetch=original;marker.remove();},{once:true});
  },{path:openingPath,old,good,phase});
