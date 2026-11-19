@@ -65,9 +65,15 @@ test("opening CSV denies unauthorized or unsupported state and invalid files wit
  assert.equal(controlBefore.onboarding?.status,"migration_required");
  assert.equal((await json(await c.send(),200)).applicable,true);
  assert.deepEqual(await openingState(prisma,workspaceId),controlBefore);assert.deepEqual(await c.ledger(),controlLedger);
+ // The zero-no-journal prepared branch requires result metadata but no draft link.
+ // Set it atomically with status and clear it when the next case leaves prepared.
+ const noResult={outcome:null,templateVersion:null,preparedAt:null,appliedRequestKey:null,appliedPayloadDigest:null,draftEntryId:null};
+ const preparedResult={...noResult,outcome:"zero_no_journal",templateVersion:"cash-funding-v1",
+  preparedAt:new Date("2025-01-02T00:00:00Z"),appliedRequestKey:"opening-csv-prepared-fixture",appliedPayloadDigest:"a".repeat(64)};
  for(const status of ["review_required","prepared","collecting",null] as const){
+  const result=status==="prepared"?preparedResult:noResult;
   if(status===null)await prisma.accountingOnboarding.delete({where:{workspaceId}});
-  else await prisma.accountingOnboarding.update({where:{workspaceId},data:{status}});
+  else await prisma.accountingOnboarding.update({where:{workspaceId},data:{status,...result}});
   const label=status??"missing onboarding row";
   const snapshot=async()=>({own:await openingState(prisma,workspaceId),foreign:await openingState(prisma,foreign),ledger:await c.ledger()});
   const before=await snapshot();assert.equal(before.own.onboarding?.status??null,status,label);
