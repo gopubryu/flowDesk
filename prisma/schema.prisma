@@ -64,6 +64,7 @@ enum WorkspaceRole {
 
 model Workspace {
   accountingOnboarding AccountingOnboarding?
+  openingCsvDraft OpeningCsvDraft?
   fiscalYearStartMonth Int @default(1)
   fiscalYearStartDay Int @default(1)
   booksStartDate DateTime @default("2027-01-01T00:00:00.000Z") @db.Date
@@ -785,6 +786,25 @@ model JournalLine {
   @@index([workspaceId, accountId])
   @@index([workspaceId, vendorId])
   @@unique([entryId, position])
+}
+
+model OpeningCsvDraft {
+  workspaceId String @id
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  revision Int
+  asOfDate DateTime @db.Date
+  entryDate DateTime @db.Date
+  payload Json
+  payloadDigest String @db.Char(64)
+  snapshotDigest String @db.Char(64)
+  sourceDigest String @db.Char(64)
+  lineCount Int
+  debitTotal Decimal @db.Decimal(21,0)
+  creditTotal Decimal @db.Decimal(21,0)
+  createdBy String
+  updatedBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model AccountingOnboarding {

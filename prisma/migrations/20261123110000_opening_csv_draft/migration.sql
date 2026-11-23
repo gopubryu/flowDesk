@@ -1,0 +1,20 @@
+CREATE TABLE "OpeningCsvDraft" (
+    "workspaceId" TEXT NOT NULL,
+    "revision" INTEGER NOT NULL,
+    "asOfDate" DATE NOT NULL,
+    "entryDate" DATE NOT NULL,
+    "payload" JSONB NOT NULL,
+    "payloadDigest" CHAR(64) NOT NULL,
+    "snapshotDigest" CHAR(64) NOT NULL,
+    "sourceDigest" CHAR(64) NOT NULL,
+    "lineCount" INTEGER NOT NULL,
+    "debitTotal" DECIMAL(21,0) NOT NULL,
+    "creditTotal" DECIMAL(21,0) NOT NULL,
+    "createdBy" TEXT NOT NULL,
+    "updatedBy" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    CONSTRAINT "OpeningCsvDraft_pkey" PRIMARY KEY ("workspaceId"),
+    CONSTRAINT "OpeningCsvDraft_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "OpeningCsvDraft_invariants" CHECK ("revision" > 0 AND "asOfDate" + 1 = "entryDate" AND "lineCount" BETWEEN 2 AND 500 AND "debitTotal" > 0 AND "debitTotal" = "creditTotal")
+);

@@ -20,7 +20,7 @@ test("onboarding methods explicitly allow members to read and ADMIN alone to wri
 });
 test("CI wires real browser and additive upgrade with raised runtime guard",()=>{
  for(const path of ["scripts/accounting-onboarding-ui-e2e.ts","scripts/accounting-onboarding-upgrade.ts"])assert.ok(existsSync(new URL(`../${path}`,import.meta.url)),path);
- const ci=read(".github/workflows/integration-tests.yml");for(const token of ["accounting-onboarding-ui-e2e.ts","accounting-onboarding-upgrade.ts","-lt 81","set -o pipefail"])assert.ok(ci.includes(token),token);
+ const ci=read(".github/workflows/integration-tests.yml");for(const token of ["accounting-onboarding-ui-e2e.ts","accounting-onboarding-upgrade.ts","-lt 83","set -o pipefail"])assert.ok(ci.includes(token),token);
 });
 test("unique creation conflicts resolve scoped current result for replay rather than duplicating",()=>{
  const source=read("lib/accounting-onboarding-server.ts");assert.match(source,/P2002/);assert.match(source,/resolveUniqueConflict/);
