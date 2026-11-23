@@ -104,6 +104,8 @@ jobs:
         run: npx tsx scripts/accounting-onboarding-ui-e2e.ts
       - name: Run accounting ledger browser E2E
         run: npx tsx scripts/accounting-ledger-ui-e2e.ts
+      - name: Run opening CSV browser E2E
+        run: npx tsx scripts/accounting-opening-ui-e2e.ts
       - name: Upload accounting UI evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -128,9 +130,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # Existing 71 scenarios + 8 ledger read scenarios; verify actual CI count.
-          if [ "${passed:-0}" -lt 79 ]; then
-            echo "::error::Expected at least 79 executed integration scenarios, got ${passed:-0}."
+          # Existing 79 scenarios + 2 opening CSV scenarios; verify actual CI count.
+          if [ "${passed:-0}" -lt 81 ]; then
+            echo "::error::Expected at least 81 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit
