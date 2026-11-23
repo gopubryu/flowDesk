@@ -4,6 +4,7 @@ import {withWorkspaceFixture,integrationRequest,integrationSession,type Workspac
 import {assertSafeIntegrationDatabase} from "./test-db-safety";
 import {cleanOpening,ledgerEvidence,openingForm,openingPath,openingState,seedOpening} from "./accounting-opening-test-fixtures";
 import {FILE_LIMIT} from "./accounting-opening-csv";
+import {digest as canonicalDigest,type DraftLine} from "./accounting-opening-draft";
 
 const enabled=!!process.env.TEST_DATABASE_URL;
 if(enabled){const url=assertSafeIntegrationDatabase(process.env.TEST_DATABASE_URL,process.env.DATABASE_URL);assert.equal(process.env.INTEGRATION_TEST,"1");assert.ok(process.env.DATABASE_URL&&new URL(process.env.DATABASE_URL).href===url.href,"Application DB must be the isolated fixture DB");}
@@ -165,10 +166,40 @@ test("opening draft guards stale input, authorization and posted activity and ke
  const wide=()=>{const form=large();form.set("accounts_map",new Blob(["source_code,source_name,fd_account_code,vat_type\nX,marker,AR,none\nY,marker,BANK,none\nD,marker,D,none\nC,marker,C,none"]),"map.csv");form.set("opening_gl",new Blob([`account_code,debit,credit,memo\nX,0,10,marker\nY,10,0,marker\nD,${maximum},0,marker\nC,0,${maximum},marker`]),"gl.csv");return form;};
  const digest=await d.preview(wide()),saved=await json(await d.save(digest,0,wide()),200);
  assert.deepEqual(saved.preview.candidateTotals,{debit:"1999999999999999998",credit:"1999999999999999998"});
- const [row]=await prisma.$queryRaw<{debit:string;credit:string;payload:unknown}[]>`SELECT "debitTotal"::text AS debit,"creditTotal"::text AS credit,"payload" FROM "OpeningCsvDraft" WHERE "workspaceId"=${workspaceId}`;
+ const rows=()=>prisma.$queryRaw<{debit:string;credit:string;payload:DraftLine[];payloadDigest:string;record:unknown}[]>`SELECT "debitTotal"::text AS debit,"creditTotal"::text AS credit,"payload","payloadDigest",to_jsonb(d) AS record FROM "OpeningCsvDraft" d WHERE "workspaceId"=${workspaceId}`;
+ const [row]=await rows();assert.ok(row);
  assert.equal(row.debit,saved.preview.candidateTotals.debit);assert.equal(row.credit,row.debit);assert.doesNotMatch(JSON.stringify(row.payload),/marker|accountCode|vendorName/);
+ assert.equal(canonicalDigest(row.payload),row.payloadDigest);assert.equal(row.payloadDigest,saved.payloadDigest);
+ assert.deepEqual(row.payload,saved.preview.openingLines.map(({accountId,vendorId,debit,credit}:DraftLine)=>({accountId,vendorId,debit,credit})));
  assert.deepEqual(await json(await d.get(),200),saved);
+ const snapshot=async()=>({state:await openingState(prisma,workspaceId),ledger:await c.ledger(),stored:await rows()});
+ const cases=[
+  {label:"settings",reasons:["SNAPSHOT_CHANGED"],change:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2024-12-31")}}),undo:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2025-01-01")}})},
+  {label:"closed",reasons:["PERIOD_CLOSED","SNAPSHOT_CHANGED"],change:()=>prisma.accountingPeriod.create({data:{workspaceId,yearMonth:"2025-01",closedAt:new Date()}}),undo:()=>prisma.accountingPeriod.delete({where:{workspaceId_yearMonth:{workspaceId,yearMonth:"2025-01"}}})},
+  {label:"account",reasons:["SNAPSHOT_CHANGED"],change:()=>prisma.glAccount.update({where:{id:d.ids.bank.id},data:{code:"BANK2"}}),undo:()=>prisma.glAccount.update({where:{id:d.ids.bank.id},data:{code:"BANK"}})},
+  {label:"vendor",reasons:["SNAPSHOT_CHANGED"],change:()=>prisma.vendor.update({where:{id:d.ids.p.id},data:{code:"P2"}}),undo:()=>prisma.vendor.update({where:{id:d.ids.p.id},data:{code:"P"}})},
+ ];
+ for(const fixture of cases){
+  await fixture.change();
+  try{
+   const changed=await snapshot();assert.deepEqual(changed.stored,[row],fixture.label);
+   assert.equal((await json(await d.save(digest,1,wide()),409)).code,"STALE_PREVIEW",fixture.label);
+   assert.deepEqual(await snapshot(),changed,`${fixture.label}: blocked save`);
+   const draftView=await json(await d.get(),200);
+   assert.equal(draftView.stale,true,fixture.label);assert.deepEqual(draftView.staleReasons,fixture.reasons,fixture.label);
+   assert.equal(draftView.revision,saved.revision);assert.equal(draftView.payloadDigest,saved.payloadDigest);
+   assert.equal(draftView.asOfDate,saved.asOfDate);assert.equal(draftView.entryDate,saved.entryDate);
+   assert.deepEqual(draftView.preview.candidateTotals,saved.preview.candidateTotals);
+   if(fixture.label==="account")assert.ok(draftView.preview.openingLines.some((l:{accountId:string;accountCode:string})=>l.accountId===d.ids.bank.id&&l.accountCode==="BANK2"));
+   if(fixture.label==="vendor")assert.ok(draftView.preview.openingLines.some((l:{vendorId:string;vendorCode:string})=>l.vendorId===d.ids.p.id&&l.vendorCode==="P2"));
+   assert.deepEqual(await snapshot(),changed,`${fixture.label}: stale GET`);
+  }finally{await fixture.undo();}
+  assert.deepEqual(await json(await d.get(),200),saved,`${fixture.label}: restored fixture`);
+ }
  const draft=before.entries.find(x=>x.status==="draft")!;
  await prisma.journalEntry.update({where:{id:draft.id},data:{status:"posted",processedAt:new Date()}});
- assert.equal((await json(await d.save(digest,1,wide()),409)).code,"BOOKS_ACTIVITY");const stale=await json(await d.get(),200);assert.equal(stale.stale,true);assert.deepEqual(stale.staleReasons,["BOOKS_ACTIVITY"]);assert.deepEqual(stale.preview,saved.preview);assert.equal(stale.revision,1);
+ const posted=await snapshot();
+ assert.equal((await json(await d.save(digest,1,wide()),409)).code,"BOOKS_ACTIVITY");
+ const stale=await json(await d.get(),200);assert.equal(stale.stale,true);assert.deepEqual(stale.staleReasons,["BOOKS_ACTIVITY"]);assert.deepEqual(stale.preview,saved.preview);assert.equal(stale.revision,1);
+ assert.deepEqual(await snapshot(),posted);
 }));

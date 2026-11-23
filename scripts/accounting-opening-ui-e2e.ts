@@ -177,7 +177,33 @@ async function main(){
  await page.reload({waitUntil:"domcontentloaded"});await expect(saved).toContainText("검증 거래처 P");await expect(saved).toContainText("개정 1");
  const {audit,...afterSave}=await openingState(prisma,workspaceId),{audit:oldAudit,...beforeRest}=beforeSave;
  assert.deepEqual(afterSave,beforeRest);assert.equal(audit.length,oldAudit.length+1);assert.deepEqual(await journals(),journalsBeforeSave);assert.deepEqual(await ledger(),ledgerBeforeSave);
- console.log("accounting opening draft browser PASS: real-auth save and reload; posted guard and ledger immutability");
+ const warning=saved.getByText("현재 상태와 불일치",{exact:false});
+ const refresh=card.getByRole("button",{name:"저장된 초안 다시 조회",exact:true});
+ const noPosting=async()=>{
+  await expect(card.getByRole("button",{name:/확정|게시|post|finaliz/i})).toHaveCount(0);
+  await expect(card.getByRole("link",{name:/확정|게시|post|finaliz/i})).toHaveCount(0);
+ };
+ const reloadDraft=async()=>{
+  const pending=page.waitForResponse(r=>new URL(r.url()).pathname===draftPath&&r.request().method()==="GET");
+  await refresh.click();assert.equal((await pending).status(),200);
+  await expect(saved).toContainText("개정 1");await expect(saved).toContainText("15 / 15");await noPosting();
+ };
+ const account=beforeSave.accounts.find(a=>a.code==="BANK")!,vendor=beforeSave.vendors.find(v=>v.code==="P")!,entry=beforeSave.entries.find(e=>e.status==="draft")!;
+ const cases=[
+  {label:"settings",change:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2024-12-31")}}),undo:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2025-01-01")}})},
+  {label:"close",change:()=>prisma.accountingPeriod.create({data:{workspaceId,yearMonth:"2025-01",closedAt:new Date()}}),undo:()=>prisma.accountingPeriod.delete({where:{workspaceId_yearMonth:{workspaceId,yearMonth:"2025-01"}}})},
+  {label:"account",change:()=>prisma.glAccount.update({where:{id:account.id},data:{code:"BANK2"}}),undo:()=>prisma.glAccount.update({where:{id:account.id},data:{code:account.code}})},
+  {label:"vendor",change:()=>prisma.vendor.update({where:{id:vendor.id},data:{code:"P2"}}),undo:()=>prisma.vendor.update({where:{id:vendor.id},data:{code:vendor.code}})},
+  {label:"posted",change:()=>prisma.journalEntry.update({where:{id:entry.id},data:{status:"posted",processedAt:new Date()}}),undo:()=>prisma.journalEntry.update({where:{id:entry.id},data:{status:"draft",processedAt:entry.processedAt}})},
+ ];
+ await expect(warning).toHaveCount(0);await noPosting();
+ for(const fixture of cases){
+  await fixture.change();
+  try{await reloadDraft();await expect(warning,fixture.label).toBeVisible();}
+  finally{await fixture.undo();}
+  await reloadDraft();await expect(warning,`${fixture.label}: restored fixture`).toHaveCount(0);
+ }
+ console.log("accounting opening draft browser PASS: real-auth save/reload, independent settings/close/account/vendor/posted stale warnings, no posting controls");
  await prisma.workspaceMember.update({where:{workspaceId_userId:{workspaceId,userId}},data:{role:"VIEWER"}});
   await page.reload({waitUntil:"domcontentloaded"});await expect(card.locator("#opening-csv-denied")).toBeVisible();await expect(button).toBeDisabled();await expect(saved).toHaveCount(0);assert.equal((await context.request.get(`${base}${draftPath}?workspaceId=${workspaceId}`)).status(),403);
   assert.deepEqual(errors,[]);

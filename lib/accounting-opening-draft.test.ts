@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {candidateTotals, draftConfirmation, draftMetadata} from "./accounting-opening-draft";
+import {createHash} from "node:crypto";
+import {candidateTotals, digest, draftConfirmation, draftMetadata} from "./accounting-opening-draft";
+test("canonical draft SHA-256 sorts nested keys without reordering lines or coercing money",()=>{
+ const debit="999999999999999999",credit="999999999999999998";
+ const a={z:[{debit,id:"a"},{id:"b",credit}],a:null} as const;
+ const b={a:null,z:[{id:"a",debit},{credit,id:"b"}]} as const;
+ const canonical='{"a":null,"z":[{"debit":"999999999999999999","id":"a"},{"credit":"999999999999999998","id":"b"}]}';
+ const expected=createHash("sha256").update(canonical).digest("hex");
+ assert.equal(digest(a),expected);
+ assert.equal(digest(b),expected);
+ assert.notEqual(digest({...a,z:[...a.z].reverse()}),expected);
+ assert.notEqual(digest({...a,z:[{debit:credit,id:"a"},a.z[1]]}),expected);
+ assert.notEqual(digest({...a,z:[{debit:Number(debit),id:"a"},a.z[1]]}),expected);
+});
 const line={accountId:"acct",vendorId:null,debit:"999999999999999999",credit:"0"};
 test("draft sums legal 18-digit lines beyond numeric(18,0) exactly",()=>{
  assert.deepEqual(candidateTotals([line,line,{...line,debit:"0",credit:line.debit},{...line,debit:"0",credit:line.debit}]),{debit:"1999999999999999998",credit:"1999999999999999998"});
