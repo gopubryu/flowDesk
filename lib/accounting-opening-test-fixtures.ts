@@ -39,7 +39,7 @@ export async function openingState(prisma:PrismaClient,workspaceId:string){
 }
 export async function cleanOpening(prisma:PrismaClient,ids:string[],primary:unknown){
  const where={workspaceId:{in:ids}},errors:unknown[]=[];
- for(const run of [()=>prisma.accountingOnboarding.deleteMany({where}),()=>prisma.journalEntry.deleteMany({where}),()=>prisma.accountingPeriod.deleteMany({where}),()=>prisma.glAccount.deleteMany({where}),()=>prisma.vendor.deleteMany({where})])try{await run();}catch(e){errors.push(e);}
+ for(const run of [()=>prisma.$executeRaw`DELETE FROM "OpeningCsvDraft" WHERE "workspaceId" IN (${ids[0]},${ids[1]??ids[0]})`,()=>prisma.accountingOnboarding.deleteMany({where}),()=>prisma.journalEntry.deleteMany({where}),()=>prisma.accountingPeriod.deleteMany({where}),()=>prisma.glAccount.deleteMany({where}),()=>prisma.vendor.deleteMany({where})])try{await run();}catch(e){errors.push(e);}
  const e=combineIntegrationErrors(primary,errors);if(e)throw e;
 }
 export async function ledgerEvidence(r:Response){

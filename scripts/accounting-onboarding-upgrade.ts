@@ -16,7 +16,7 @@ async function main(){
   await admin.$executeRawUnsafe('CREATE DATABASE "flowdesk_onboarding_upgrade_test"');
   db=new PrismaClient({datasources:{db:{url:target}}});
   const schema=execFileSync("git",["show","cd3486746422814333d5b4a75fce7010ee3b1010:prisma/schema.prisma"],{encoding:"utf8"});writeFileSync(join(temp,"schema.prisma"),schema);mkdirSync(join(temp,"migrations"));
-  for(const name of readdirSync("prisma/migrations"))if(name!==migration)cpSync(join("prisma/migrations",name),join(temp,"migrations",name),{recursive:true});
+  for(const name of readdirSync("prisma/migrations"))if(name!==migration&&name!=="20261123110000_opening_csv_draft")cpSync(join("prisma/migrations",name),join(temp,"migrations",name),{recursive:true});
   run(["migrate","deploy","--schema",join(temp,"schema.prisma")]);
   await db.$executeRaw`INSERT INTO "Workspace" (id,name,"updatedAt") VALUES ('upgrade-workspace','Existing workspace',CURRENT_TIMESTAMP)`;
   await db.$executeRaw`INSERT INTO "GlAccount" (id,"workspaceId",code,name,class,"normalBalance","updatedAt") VALUES ('upgrade-account','upgrade-workspace','MY_CASH','기존 사용자 현금','asset','debit',CURRENT_TIMESTAMP)`;
