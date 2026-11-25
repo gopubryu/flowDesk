@@ -5,6 +5,8 @@ import {Input} from "@/components/ui/input";
 import {Card,CardContent} from "@/components/ui/card";
 import {headers,openingFiles,type OpeningResult,type OpeningIssue} from "@/lib/accounting-opening-csv";
 import type {DraftView} from "@/lib/accounting-opening-draft";
+import Link from "next/link";
+import {openingPostConfirmation} from "@/lib/accounting-opening-post-ui";
 import {formatLedgerAmount} from "@/lib/accounting-ledger-ui";
 
 export function OpeningCsvPreview({workspaceId,booksStartDate,allowed}:{workspaceId:string;booksStartDate:string;allowed:boolean}){
@@ -34,7 +36,7 @@ export function OpeningCsvPreview({workspaceId,booksStartDate,allowed}:{workspac
   finally{if(pending.current===controller){pending.current=null;setBusy(false);}}
  }
  async function save(){
-  const snapshot=prepared.current;if(!allowed||!snapshot||saving.current)return;
+  const snapshot=prepared.current;if(!allowed||!snapshot||saving.current||draft?.openingJournalId)return;
   saving.current=true;setSavingUi(true);setDraftError("");clear();
   try{
    const form=snapshot.form;form.set("previewDigest",snapshot.digest);form.set("expectedRevision",String(snapshot.revision));
@@ -44,14 +46,25 @@ export function OpeningCsvPreview({workspaceId,booksStartDate,allowed}:{workspac
   }catch{setDraftError("저장 결과를 확인하지 못했습니다. 저장된 초안을 다시 조회합니다.");setDraft(null);setReload(x=>x+1);}
   finally{saving.current=false;setSavingUi(false);}
  }
+ const confirmation=openingPostConfirmation(workspaceId,draft);
+ async function post(){
+  if(!allowed||!confirmation||saving.current||!window.confirm("잠정 기초전표를 게시하고 즉시 장부에 반영할까요? 실제 기초잔액이 확정되는 것은 아닙니다."))return;
+  saving.current=true;setSavingUi(true);setDraftError("");clear();
+  try{
+   const r=await fetch("/api/accounting/opening-csv/post",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(confirmation),cache:"no-store"});const data=await r.json();
+   if(!r.ok){setDraftError(data.error??"잠정 게시에 실패했습니다.");setReload(x=>x+1);return;}
+   const id=data.journal?.id;if(typeof id!=="string")throw new Error();setDraft(d=>d?{...d,openingJournalId:id}:d);
+  }catch{setDraftError("게시 결과를 확인하지 못했습니다. 저장된 초안을 다시 조회합니다.");setReload(x=>x+1);}
+  finally{saving.current=false;setSavingUi(false);}
+ }
  function refreshDraft(){clear();setDraft(null);setDraftError("");setReload(x=>x+1);}
  const p=result?.preview;
  return <Card id="opening-csv"><CardContent className="space-y-3 p-4">
   <h2 className="font-semibold">이관 CSV 검증</h2>
-  <p>원본 기준일은 장부 개시 직전일이어야 합니다. 후보 게시일: {result?.entryDate??booksStartDate}. 원본 파일은 보관하지 않습니다. 저장되는 것은 잠정 초안이며 원장 반영·확정·세무 인증을 제공하지 않습니다. 기존 수동 초안과 중복될 수 있습니다.</p>
+  <p>원본 기준일은 장부 개시 직전일이어야 합니다. 후보 게시일: {result?.entryDate??booksStartDate}. 원본 파일은 보관하지 않습니다. 초안 저장만으로는 장부에 반영되지 않습니다. 별도 잠정 게시 후 장부에 반영되며, 기초 확정이나 세무 인증은 아닙니다. 기존 수동 초안과 중복될 수 있습니다.</p>
   {!allowed&&<p id="opening-csv-denied">조회 전용입니다. CSV 검증은 활성 ADMIN 또는 OPERATOR가 할 수 있습니다.</p>}
   <form onSubmit={submit} onChange={clear} className="space-y-3">
-   <fieldset disabled={!allowed||savingUi} aria-describedby={!allowed?"opening-csv-denied":undefined} className="space-y-3">
+   <fieldset disabled={!allowed||savingUi||!!draft?.openingJournalId} aria-describedby={!allowed?"opening-csv-denied":undefined} className="space-y-3">
     <label className="block">자료 기준일<Input name="asOfDate" type="date" required /></label>
     {openingFiles.map(key=><label className="block" key={key}>{key}.csv<Input name={key} type="file" accept=".csv,text/csv" required/><small className="break-all">{headers[key].join(",")}</small></label>)}
     <p className="text-sm">UTF-8 / 파일별 1 MiB·5,000행 제한. 사업자번호·계좌번호 등 민감정보를 넣지 마세요.</p>
@@ -65,7 +78,8 @@ export function OpeningCsvPreview({workspaceId,booksStartDate,allowed}:{workspac
    {draftError&&<p>{draftError}</p>}
    {draft?.preview?<div data-testid="opening-csv-saved-draft">
     <p>잠정 초안 · 개정 {draft.revision} · 기준일 {draft.asOfDate} · 후보 게시일 {draft.entryDate}</p>
-    {draft.stale&&<p>현재 상태와 불일치 — 확정 전표, 마감 또는 설정·매핑을 확인하세요.</p>}
+    {draft.openingJournalId?<p><Link className="text-primary underline" href={`/accounting/journals/${draft.openingJournalId}`}>잠정 기초·미확정 전표 보기</Link> · 장부 반영됨 · 초안 교체 불가</p>:draft.canPost&&<Button type="button" disabled={!confirmation||savingUi} onClick={()=>void post()}>잠정 기초전표 게시</Button>}
+    {!draft.openingJournalId&&draft.stale&&<p>현재 상태와 불일치 — 확정 전표, 마감 또는 설정·매핑을 확인하세요.</p>}
     <p>저장 차변 / 대변: {formatLedgerAmount(draft.preview.candidateTotals.debit)} / {formatLedgerAmount(draft.preview.candidateTotals.credit)}</p>
     <table><thead><tr><th>계정</th><th>거래처</th><th>차변</th><th>대변</th></tr></thead><tbody>{draft.preview.openingLines.map((l,i)=><tr key={i}><td>{l.accountCode??"-"} {l.accountName}</td><td>{l.vendorCode??"-"} {l.vendorName}</td><td>{formatLedgerAmount(l.debit)}</td><td>{formatLedgerAmount(l.credit)}</td></tr>)}</tbody></table>
    </div>:<p>{draft?"저장 차변 / 대변: - / -":draftError?"저장 차변 / 대변: 확인 불가":"저장된 초안 조회 중…"}</p>}
@@ -76,7 +90,7 @@ export function OpeningCsvPreview({workspaceId,booksStartDate,allowed}:{workspac
   {issues.length>200&&<p>진단 {issues.length}건 중 처음 200건을 표시합니다.</p>}
   {issues.length>0&&<div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr><th>파일</th><th>레코드</th><th>진단</th></tr></thead><tbody>{issues.slice(0,200).map((x,i)=><tr key={i}><td>{x.file==="request"?"요청":`${x.file}.csv`}</td><td>{x.row??"-"}</td><td>{x.message}</td></tr>)}</tbody></table></div>}
   {p&&<div data-testid="opening-csv-preview" className="space-y-3 overflow-x-auto">
-   {allowed&&prepared.current&&<Button type="button" disabled={savingUi} onClick={save}>잠정 초안 저장</Button>}
+   {allowed&&!draft?.openingJournalId&&prepared.current&&<Button type="button" disabled={savingUi} onClick={save}>잠정 초안 저장</Button>}
    <p>GL 요약 차변 / 대변: {formatLedgerAmount(p.glTotals.debit)} / {formatLedgerAmount(p.glTotals.credit)}</p>
    <table className="w-full text-sm"><caption>후보 전표 (미저장)</caption><thead><tr><th>계정</th><th>거래처</th><th>차변</th><th>대변</th></tr></thead><tbody>{p.openingLines.map((l,i)=><tr key={i}><td>{l.accountCode} · {l.accountName}</td><td>{l.vendorCode?`${l.vendorCode} · ${l.vendorName}`:"-"}</td><td>{formatLedgerAmount(l.debit)}</td><td>{formatLedgerAmount(l.credit)}</td></tr>)}</tbody></table>
    {p.reconciliation.length>0&&<table className="w-full text-sm"><caption>거래처 대사: 차변 / 대변 / 순액</caption><thead><tr><th>계정</th><th>GL 요약</th><th>거래처 합계</th></tr></thead><tbody>{p.reconciliation.map(r=><tr key={r.accountId}><td>{r.accountCode}</td><td>{[r.glDebit,r.glCredit,r.glNet].map(formatLedgerAmount).join(" / ")}</td><td>{[r.detailDebit,r.detailCredit,r.detailNet].map(formatLedgerAmount).join(" / ")}</td></tr>)}</tbody></table>}

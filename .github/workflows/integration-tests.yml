@@ -79,6 +79,13 @@ jobs:
           git cat-file -e '0152d7639efcdb337a416991feb551c722ee3f9a:prisma/schema.prisma'
       - name: Verify additive opening-draft upgrade from exact merged base
         run: npx tsx scripts/accounting-opening-draft-upgrade.ts
+      - name: Fetch and verify pinned tentative-post upgrade base
+        run: |
+          git fetch --no-tags --depth=1 origin 10ed3a0050aa26ad41fa9082b19a161b849234db
+          git cat-file -e '10ed3a0050aa26ad41fa9082b19a161b849234db^{commit}'
+          git cat-file -e '10ed3a0050aa26ad41fa9082b19a161b849234db:prisma/schema.prisma'
+      - name: Verify additive tentative-post upgrade preserves prior draft
+        run: npx tsx scripts/accounting-opening-draft-upgrade.ts tentative-post
       - run: npm test
       - run: npm run build
       - name: Start HTTP server for auth cookie E2E
@@ -137,9 +144,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # Existing 81 scenarios + 2 opening draft scenarios; verify actual CI count.
-          if [ "${passed:-0}" -lt 83 ]; then
-            echo "::error::Expected at least 83 executed integration scenarios, got ${passed:-0}."
+          # Existing 83 scenarios + 6 tentative posting scenarios; verify actual CI count.
+                    if [ "${passed:-0}" -lt 89 ]; then
+                      echo "::error::Expected at least 89 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit

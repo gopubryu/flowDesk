@@ -4,7 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { authError } from "@/lib/master-data-server";
 import { ForbiddenError } from "@/lib/workspace-auth";
 import { AccountingError, assertJournalTransition, assertPostingAllowed, dateOnly, object, parseAccount, parseJournal, reverseLines, validateEntry, type ParsedJournal } from "./accounting-domain";
-import { retryAccountingTransaction } from "./accounting-retry";
+import { retryAccountingTransaction, isAccountingSerializationFailure } from "./accounting-retry";
+import { serializeAccountingWrite } from "./accounting-write-gate";
 import { assertSemanticAccount } from "./accounting-onboarding";
 
 export type AccountingActor = { workspaceId: string; userId: string };
@@ -25,9 +26,9 @@ export function accountingResponseError(error: unknown) {
   if (auth) return auth;
   if (error instanceof AccountingError) return NextResponse.json({ error: error.message }, { status: error.status });
   if (error instanceof SyntaxError) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  if (isAccountingSerializationFailure(error)) return NextResponse.json({ error: "Concurrent accounting change; retry request" }, { status: 409 });
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     if (error.code === "P2002") return NextResponse.json({ error: "Duplicate account or reversal" }, { status: 409 });
-    if (error.code === "P2034") return NextResponse.json({ error: "Concurrent accounting change; retry request" }, { status: 409 });
     if (error.code === "P2003") return NextResponse.json({ error: "Invalid accounting reference" }, { status: 400 });
   }
   console.error("Accounting operation failed");
@@ -38,7 +39,7 @@ function transaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
   return retryAccountingTransaction(() => prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
 }
 
-async function authorizeWrite(tx: Prisma.TransactionClient, actor: AccountingActor, posting = false) {
+export async function authorizeWrite(tx: Prisma.TransactionClient, actor: AccountingActor, posting = false) {
   const member = await tx.workspaceMember.findUnique({ where: { workspaceId_userId: { workspaceId: actor.workspaceId, userId: actor.userId } } });
   if (!member?.isActive || !["ADMIN", "OPERATOR"].includes(member.role)) throw new ForbiddenError();
   if (posting) {
@@ -107,6 +108,7 @@ export async function saveDraftInTransaction(tx: Prisma.TransactionClient, actor
 export async function postJournal(actor: AccountingActor, id: string) {
   return transaction(async tx => {
     await authorizeWrite(tx, actor, true);
+    await serializeAccountingWrite(tx, actor.workspaceId);
     const row = await tx.journalEntry.findFirst({ where: { workspaceId: actor.workspaceId, id }, include: entryInclude });
     if (!row) throw new AccountingError("Not found", 404);
     assertJournalTransition(row.status, "post", false);
@@ -122,8 +124,10 @@ export async function postJournal(actor: AccountingActor, id: string) {
 export async function reverseJournal(actor: AccountingActor, id: string, value: unknown) {
   return transaction(async tx => {
     await authorizeWrite(tx, actor, true);
+    await serializeAccountingWrite(tx, actor.workspaceId);
     const row = await tx.journalEntry.findFirst({ where: { workspaceId: actor.workspaceId, id }, include: entryInclude });
     if (!row) throw new AccountingError("Not found", 404);
+    if (row.source === "opening") throw new AccountingError("OPENING_REVERSE_FORBIDDEN", 409);
     assertJournalTransition(row.status, "reverse", row.reversedBy.length > 0);
     const body = object(value);
     for (const key of Object.keys(body)) if (!["workspaceId", "entryDate", "memo"].includes(key)) throw new AccountingError(`Unsupported field: ${key}`);

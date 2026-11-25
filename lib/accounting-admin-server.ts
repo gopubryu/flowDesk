@@ -3,6 +3,7 @@ import {prisma} from "./prisma";
 import {ForbiddenError} from "./workspace-auth";
 import {AccountingError} from "./accounting-domain";
 import {parseAccountingSettings,parseAccountingGrant} from "./accounting-admin";
+import {serializeAccountingWrite} from "./accounting-write-gate";
 import {retryAccountingTransaction} from "./accounting-retry";
 import type {AccountingActor} from "./accounting-server";
 const configSelect={fiscalYearStartMonth:true,fiscalYearStartDay:true,booksStartDate:true} as const;
@@ -21,7 +22,7 @@ export async function accountingSettings(actor:AccountingActor){
 }
 export async function saveAccountingSettings(actor:AccountingActor,value:unknown){
  return transaction(async tx=>{
-  await admin(tx,actor);const parsed=parseAccountingSettings(value);const old=await tx.workspace.findUniqueOrThrow({where:{id:actor.workspaceId},select:configSelect});
+  await admin(tx,actor);await serializeAccountingWrite(tx,actor.workspaceId);const parsed=parseAccountingSettings(value);const old=await tx.workspace.findUniqueOrThrow({where:{id:actor.workspaceId},select:configSelect});
   const before=snapshot(old),after=snapshot(parsed),changed=JSON.stringify(before)!==JSON.stringify(after);
   if(changed&&await tx.journalEntry.count({where:{workspaceId:actor.workspaceId,status:"posted"}})>0)throw new AccountingError("Accounting settings are locked after posting",409);
   await tx.workspace.update({where:{id:actor.workspaceId},data:{fiscalYearStartMonth:parsed.fiscalYearStartMonth,fiscalYearStartDay:parsed.fiscalYearStartDay,booksStartDate:parsed.booksStartDate}});
@@ -39,7 +40,7 @@ export async function listAccountingGrants(actor:AccountingActor){
 }
 export async function saveAccountingGrant(actor:AccountingActor,value:unknown){
  return transaction(async tx=>{
-  await admin(tx,actor);const data=parseAccountingGrant(value,actor.userId),key={workspaceId:actor.workspaceId,userId:data.targetUserId};
+  await admin(tx,actor);await serializeAccountingWrite(tx,actor.workspaceId);const data=parseAccountingGrant(value,actor.userId),key={workspaceId:actor.workspaceId,userId:data.targetUserId};
   const target=await tx.workspaceMember.findUnique({where:{workspaceId_userId:key}});
   if(!target||!target.isActive||!["ADMIN","OPERATOR"].includes(target.role))throw new ForbiddenError();
   const before=await tx.accountingGrant.findUnique({where:{workspaceId_userId:key}});

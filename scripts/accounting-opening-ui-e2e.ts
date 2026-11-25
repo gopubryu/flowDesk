@@ -204,6 +204,17 @@ async function main(){
   await reloadDraft();await expect(warning,`${fixture.label}: restored fixture`).toHaveCount(0);
  }
  console.log("accounting opening draft browser PASS: real-auth save/reload, independent settings/close/account/vendor/posted stale warnings, no posting controls");
+ await prisma.accountingGrant.create({data:{workspaceId,userId,canPost:true}});
+ await refresh.click();const post=saved.getByRole("button",{name:"잠정 기초전표 게시",exact:true});await expect(post).toBeEnabled();
+ page.once("dialog",d=>d.accept());
+ const posting=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/accounting/opening-csv/post"&&r.request().method()==="POST");
+ await post.click();const posted=await posting;assert.equal(posted.status(),200);const postedJournal=(await posted.json()).journal;
+ const postedLink=saved.getByRole("link",{name:"잠정 기초·미확정 전표 보기",exact:true});await expect(postedLink).toBeVisible();
+ const afterPost=await ledger();assert.equal(afterPost.totals.periodDebit,"15");assert.equal(afterPost.openingCompleteness,"not_verified");assert.equal(afterPost.openingTentative,true);
+ await postedLink.click();await expect(page.getByRole("heading",{name:"전표 상세"})).toBeVisible();await expect(page).toHaveURL(new RegExp(`/accounting/journals/${postedJournal.id}$`));
+ await expect(page.getByText("잠정 기초·미확정",{exact:true}).first()).toBeVisible();await expect(page.getByRole("button",{name:"역분개 실행"})).toHaveCount(0);
+ await page.goto(`${base}/accounting/start`,{waitUntil:"domcontentloaded"});
+ console.log("opening tentative post browser PASS: explicit grant, real auth, immediate trial balance, tentative detail and no generic reversal");
  await prisma.workspaceMember.update({where:{workspaceId_userId:{workspaceId,userId}},data:{role:"VIEWER"}});
   await page.reload({waitUntil:"domcontentloaded"});await expect(card.locator("#opening-csv-denied")).toBeVisible();await expect(button).toBeDisabled();await expect(saved).toHaveCount(0);assert.equal((await context.request.get(`${base}${draftPath}?workspaceId=${workspaceId}`)).status(),403);
   assert.deepEqual(errors,[]);

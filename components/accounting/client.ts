@@ -5,7 +5,7 @@ import { clientJson } from "@/lib/client-request";
 import { accountingMessage, type AccountingContext } from "@/lib/accounting-ui";
 export type GlAccountRow = { id: string; code: string; name: string; class: string; normalBalance: string; vatType: string; active: boolean; partnerRequired: boolean };
 export type VendorRow = { id: string; code: string; name: string };
-export type JournalRow = { id: string; entryDate: string; status: "draft" | "posted"; memo: string | null; reversesEntryId: string | null; reversedBy: string | null; lines: { accountId: string; vendorId: string | null; debit: string; credit: string; account: GlAccountRow; vendor: VendorRow | null }[] };
+export type JournalRow = { id: string; entryDate: string; status: "draft" | "posted"; source: string; memo: string | null; reversesEntryId: string | null; reversedBy: string | null; lines: { accountId: string; vendorId: string | null; debit: string; credit: string; account: GlAccountRow; vendor: VendorRow | null }[] };
 export function useAccountingContext() {
   const [context, setContext] = useState<AccountingContext | null>(null);
   const [error, setError] = useState("");

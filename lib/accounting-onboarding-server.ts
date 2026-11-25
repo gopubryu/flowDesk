@@ -3,6 +3,7 @@ import {Prisma, type AccountingOnboarding} from "@prisma/client";
 import {NextResponse} from "next/server";
 import {prisma} from "./prisma";
 import {AccountingError} from "./accounting-domain";
+import {serializeAccountingWrite} from "./accounting-write-gate";
 import {retryAccountingTransaction} from "./accounting-retry";
 import {accountingResponseError,saveAccountInTransaction,saveDraftInTransaction,type AccountingActor} from "./accounting-server";
 import {assertSemanticAccount,classifyOnboarding,parseOnboarding,semanticTemplates,strict,type SemanticKey} from "./accounting-onboarding";
@@ -38,7 +39,7 @@ export async function readOnboarding(actor:AccountingActor){return transaction(a
 });}
 export async function saveOnboarding(actor:AccountingActor,value:unknown){
  const b=strict(value,["workspaceId","expectedRevision","input"]),expectedRevision=revision(b.expectedRevision),input=parseOnboarding(b.input);
- return transaction(async tx=>{await authorize(tx,actor,true);const row=await tx.accountingOnboarding.findUnique({where:{workspaceId:actor.workspaceId}});
+ return transaction(async tx=>{await authorize(tx,actor,true);await serializeAccountingWrite(tx,actor.workspaceId);const row=await tx.accountingOnboarding.findUnique({where:{workspaceId:actor.workspaceId}});
  if(row?.status==="prepared"||expectedRevision!==(row?.revision??0))throw new Conflict("다른 화면에서 변경되었거나 이미 준비되었습니다. 최신 정보를 다시 조회하세요",row?result(row):null);
  const snapshot=await settings(tx,actor.workspaceId),candidate=classifyOnboarding(input,snapshot.booksStartDate);
  const data={schemaVersion:1,revision:expectedRevision+1,status:candidate.status,input:input as unknown as Prisma.InputJsonObject,settingsSnapshot:snapshot};
@@ -72,7 +73,7 @@ export async function applyOnboarding(actor:AccountingActor,value:unknown){
  if(typeof b.requestKey!=="string"||!/^[a-zA-Z0-9_-]{16,100}$/.test(b.requestKey)||typeof b.previewDigest!=="string"||!/^[a-f0-9]{64}$/.test(b.previewDigest)||b.confirm!==true||typeof b.reason!=="string"||!b.reason.trim()||b.reason.length>120||/[\r\n]|:\/\/|@|\b\d{6,}\b/.test(b.reason))throw new AccountingError("적용 확인·요청 키·짧은 비민감 사유를 확인하세요");
  const reason=b.reason.trim(),requestKey=b.requestKey,digest=hash({expected,previewDigest:b.previewDigest,confirm:true,reason});
  return transaction(async tx=>{
-  await authorize(tx,actor,true);const row=await tx.accountingOnboarding.findUnique({where:{workspaceId:actor.workspaceId}});
+  await authorize(tx,actor,true);await serializeAccountingWrite(tx,actor.workspaceId);const row=await tx.accountingOnboarding.findUnique({where:{workspaceId:actor.workspaceId}});
   if(row?.status==="prepared"){
    if(row.appliedRequestKey===b.requestKey&&row.appliedPayloadDigest===digest)return result(row);
    throw new Conflict("이미 시작 준비가 기록되었습니다. 기존 결과를 확인하세요",result(row));
