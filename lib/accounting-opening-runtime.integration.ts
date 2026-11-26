@@ -304,13 +304,14 @@ test("opening post fails closed on altered stored JSON, mappings, cross-workspac
   const meta=e.meta as {code?:string;message?:string}|undefined;
   return meta?.code===code&&meta.message?.includes(constraint)===true;
  };
+ // Prisma's raw 23505 reports PostgreSQL DETAIL (columns and values), not the index name.
  const committed=await snapshot();
  await assert.rejects(prisma.$executeRaw`DELETE FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId} AND id=${set.id}`,pgError("23503","OpeningCsvDraft_workspaceId_openingSetId_fkey"));
  await assert.rejects(prisma.$executeRaw`DELETE FROM "JournalEntry" WHERE "workspaceId"=${workspaceId} AND id=${journal.id}`,pgError("23503","OpeningBalanceSet_workspaceId_journalEntryId_fkey"));
- await assert.rejects(prisma.$executeRaw`INSERT INTO "OpeningBalanceSet" (id,"workspaceId","asOfDate",status,"journalEntryId","postedBy") VALUES (${crypto.randomUUID()},${workspaceId},'2024-12-31','superseded',${journal.id},${f.admin.id})`,pgError("23505","OpeningBalanceSet_workspaceId_journalEntryId_key"));
+ await assert.rejects(prisma.$executeRaw`INSERT INTO "OpeningBalanceSet" (id,"workspaceId","asOfDate",status,"journalEntryId","postedBy") VALUES (${crypto.randomUUID()},${workspaceId},'2024-12-31','superseded',${journal.id},${f.admin.id})`,pgError("23505",`Key ("workspaceId", "journalEntryId")=(${workspaceId}, ${journal.id}) already exists.`));
  assert.deepEqual(await snapshot(),committed);
  const distinct=await prisma.journalEntry.findFirstOrThrow({where:{workspaceId,status:"draft"},select:{id:true}});
- await assert.rejects(prisma.$executeRaw`INSERT INTO "OpeningBalanceSet" (id,"workspaceId","asOfDate",status,"journalEntryId","postedBy") VALUES (${crypto.randomUUID()},${workspaceId},'2024-12-31','tentative',${distinct.id},${f.admin.id})`,pgError("23505","OpeningBalanceSet_active_workspace_key"));
+ await assert.rejects(prisma.$executeRaw`INSERT INTO "OpeningBalanceSet" (id,"workspaceId","asOfDate",status,"journalEntryId","postedBy") VALUES (${crypto.randomUUID()},${workspaceId},'2024-12-31','tentative',${distinct.id},${f.admin.id})`,pgError("23505",`Key ("workspaceId")=(${workspaceId}) already exists.`));
  assert.deepEqual(await snapshot(),committed);
  await seedOpening(prisma,foreign);
  const draft=await prisma.$executeRaw`INSERT INTO "OpeningCsvDraft" ("workspaceId","revision","asOfDate","entryDate","payload","payloadDigest","snapshotDigest","sourceDigest","lineCount","debitTotal","creditTotal","createdBy","updatedBy","updatedAt") SELECT ${foreign},"revision","asOfDate","entryDate","payload","payloadDigest","snapshotDigest","sourceDigest","lineCount","debitTotal","creditTotal","createdBy","updatedBy","updatedAt" FROM "OpeningCsvDraft" WHERE "workspaceId"=${workspaceId}`;
