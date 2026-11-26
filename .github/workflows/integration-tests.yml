@@ -70,6 +70,8 @@ jobs:
           git fetch --no-tags --depth=1 origin cd3486746422814333d5b4a75fce7010ee3b1010
           git cat-file -e 'cd3486746422814333d5b4a75fce7010ee3b1010^{commit}'
           git cat-file -e 'cd3486746422814333d5b4a75fce7010ee3b1010:prisma/schema.prisma'
+          test "$(git rev-parse 'cd3486746422814333d5b4a75fce7010ee3b1010^{tree}')" = 20ca549c72c8075058d91d4caecca18c703888e5
+          git cat-file -e 'cd3486746422814333d5b4a75fce7010ee3b1010:prisma/migrations/migration_lock.toml'
       - name: Verify additive accounting onboarding upgrade from approved base
         run: npx tsx scripts/accounting-onboarding-upgrade.ts
       - name: Fetch and verify pinned opening-draft upgrade base

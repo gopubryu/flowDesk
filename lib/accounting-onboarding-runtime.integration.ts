@@ -128,17 +128,32 @@ test("database row-lock barrier proves concurrent apply has one winner and one p
  // A separate one-connection pool observes the holder plus both apply writers;
  // it must never compete for the application pool's three occupied connections.
  const observer=new PrismaClient({datasources:{db:{url:observerUrl.toString()}}});
- let release!:()=>void,locked!:()=>void;const unlocked=new Promise<void>(r=>release=r),ready=new Promise<void>(r=>locked=r);
+ let release!:()=>void,locked!:(pid:number)=>void;const unlocked=new Promise<void>(r=>release=r),ready=new Promise<number>(r=>locked=r);
  let blocker:Promise<unknown>|undefined,primary:unknown;const requests:Promise<Response>[]=[];
  try{
   await observer.$connect();
-  blocker=c.prisma.$transaction(async tx=>{await tx.$queryRaw`SELECT "workspaceId" FROM "AccountingOnboarding" WHERE "workspaceId"=${c.workspaceId} FOR UPDATE`;locked();await unlocked;},{timeout:20000});
-  await Promise.race([ready,blocker.then(()=>{throw new Error("lock holder ended before the observation barrier");})]);
-  requests.push(c.apply(payload(c,p)),c.apply(payload(c,p,{requestKey:"onboarding-test-request-B"})));
-  // Attach rejection handlers immediately; all requests are drained in finally.
-  const completed=Promise.allSettled(requests);
-  try{const end=Date.now()+10000;let waiting=0;while(Date.now()<end){const rows=await observer.$queryRaw<{count:bigint}[]>`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%UPDATE%AccountingOnboarding%'`;waiting=Number(rows[0].count);if(waiting>=2)break;await new Promise(r=>setTimeout(r,25));}assert.ok(waiting>=2,"both apply transactions must reach the locked CAS update before releasing barrier");}finally{release();await blocker;}
-  await completed;const responses=await Promise.all(requests);assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);for(const response of responses)await expect(response,response.status);
+  blocker=c.prisma.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT "workspaceId" FROM "AccountingOnboarding" WHERE "workspaceId"=${c.workspaceId} FOR UPDATE`;
+   const [holder]=await tx.$queryRaw<{pid:number}[]>`SELECT pg_backend_pid() AS pid`;locked(holder.pid);await unlocked;
+  },{timeout:20000});
+  const holderPid=await Promise.race([ready,blocker.then(()=>{throw new Error("lock holder ended before the observation barrier");})]);
+  const end=Date.now()+3500;
+  const waitBehind=async(pid:number,pattern:string,label:string)=>{
+   while(Date.now()<end){
+    const rows=await observer.$queryRaw<{pid:number}[]>`SELECT a.pid FROM pg_stat_activity a WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE ${pattern} AND ${pid}::int=ANY(pg_blocking_pids(a.pid))`;
+    assert.ok(rows.length<=1,label);if(rows.length===1)return rows[0].pid;
+    await new Promise(r=>setTimeout(r,25));
+   }
+   assert.fail(label);
+  };
+  try{
+   requests.push(c.apply(payload(c,p)));void Promise.allSettled(requests);
+   const firstPid=await waitBehind(holderPid,'%UPDATE%"AccountingOnboarding"%','first apply waits on the pinned onboarding row holder');
+   requests.push(c.apply(payload(c,p,{requestKey:"onboarding-test-request-B"})));void Promise.allSettled(requests);
+   const secondPid=await waitBehind(firstPid,'UPDATE "Workspace" SET "booksStartDate"%','second apply waits on the first apply workspace gate');
+   assert.equal(new Set([holderPid,firstPid,secondPid]).size,3);
+  }finally{release();await blocker;}
+  const responses=await Promise.all(requests);assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);for(const response of responses)await expect(response,response.status);
   assert.equal(await c.prisma.auditLog.count({where:{workspaceId:c.workspaceId,action:"ACCOUNTING_START_PREPARED"}}),1);
   const state=await c.prisma.accountingOnboarding.findUniqueOrThrow({where:{workspaceId:c.workspaceId}});assert.equal(state.revision,2);assert.equal(state.status,"prepared");assert.equal(state.outcome,"zero_no_journal");assert.equal(state.draftEntryId,null);
   assert.equal(await c.prisma.glAccount.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.journalEntry.count({where:{workspaceId:c.workspaceId}}),0);assert.equal(await c.prisma.journalLine.count({where:{workspaceId:c.workspaceId}}),0);
