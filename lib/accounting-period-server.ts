@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { type AccountingActor } from "./accounting-server";
 import { assertPeriodPermission, periodMonth, periodMutation, parsePeriodYear } from "./accounting-period";
+import { serializeAccountingWrite } from "./accounting-write-gate";
 import { retryAccountingTransaction } from "./accounting-retry";
 
 export async function listAccountingPeriods(actor: AccountingActor, yearValue: unknown) {
@@ -28,6 +29,7 @@ export async function changeAccountingPeriod(actor:AccountingActor, month:unknow
     const member=await tx.workspaceMember.findUnique({where:{workspaceId_userId:actor}});
     const grant=await tx.accountingGrant.findUnique({where:{workspaceId_userId:actor}});
     assertPeriodPermission(member?.isActive?member.role:"",grant);
+    await serializeAccountingWrite(tx,actor.workspaceId);
     const workspace=await tx.workspace.findUniqueOrThrow({where:{id:actor.workspaceId}});
     const info=periodMonth(month,workspace),key={workspaceId:actor.workspaceId,yearMonth:info.yearMonth};
     const previous=await tx.accountingPeriod.findUnique({where:{workspaceId_yearMonth:key}});

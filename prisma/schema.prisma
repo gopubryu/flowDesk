@@ -65,6 +65,7 @@ enum WorkspaceRole {
 model Workspace {
   accountingOnboarding AccountingOnboarding?
   openingCsvDraft OpeningCsvDraft?
+  openingBalanceSets OpeningBalanceSet[]
   fiscalYearStartMonth Int @default(1)
   fiscalYearStartDay Int @default(1)
   booksStartDate DateTime @default("2027-01-01T00:00:00.000Z") @db.Date
@@ -747,6 +748,7 @@ model AccountingGrant {
 }
 
 model JournalEntry {
+  openingBalanceSet OpeningBalanceSet?
   onboardingResult AccountingOnboarding?
   id String @id @default(cuid())
   workspaceId String
@@ -788,8 +790,24 @@ model JournalLine {
   @@unique([entryId, position])
 }
 
+model OpeningBalanceSet {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  asOfDate DateTime @db.Date
+  status String
+  journalEntryId String
+  journalEntry JournalEntry @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: Restrict)
+  draft OpeningCsvDraft?
+  postedBy String
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, journalEntryId])
+}
+
 model OpeningCsvDraft {
   workspaceId String @id
+  openingSetId String?
+  openingSet OpeningBalanceSet? @relation(fields: [workspaceId, openingSetId], references: [workspaceId, id], onDelete: Restrict)
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   revision Int
   asOfDate DateTime @db.Date
@@ -805,6 +823,7 @@ model OpeningCsvDraft {
   updatedBy String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  @@unique([workspaceId, openingSetId])
 }
 
 model AccountingOnboarding {
