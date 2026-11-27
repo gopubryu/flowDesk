@@ -146,9 +146,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # Existing 83 scenarios + 6 tentative posting scenarios; verify actual CI count.
-                    if [ "${passed:-0}" -lt 89 ]; then
-                      echo "::error::Expected at least 89 executed integration scenarios, got ${passed:-0}."
+          # Existing 83 scenarios + 7 tentative posting scenarios.
+                    if [ "${passed:-0}" -lt 90 ]; then
+                      echo "::error::Expected at least 90 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit

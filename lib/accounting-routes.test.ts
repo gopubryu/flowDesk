@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 test("isolated PostgreSQL CI pins a Playwright-supported Ubuntu runner without reducing guards", () => {
   const source = readFileSync(".github/workflows/integration-tests.yml", "utf8");
   assert.match(source, /runs-on: ubuntu-24\.04/);
-  assert.match(source, /-lt 89/);
+  assert.match(source, /-lt 90\b/);
   assert.match(source, /CI_EXPECT_INTEGRATION: "1"/);
 });
 
