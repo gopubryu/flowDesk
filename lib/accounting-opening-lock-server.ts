@@ -4,15 +4,14 @@ import {ForbiddenError} from './workspace-auth';
 import {AccountingError} from './accounting-domain';
 import {DraftError} from './accounting-opening-draft-server';
 import {serializeAccountingWrite} from './accounting-write-gate';
-import {isAccountingSerializationFailure,retryAccountingTransaction} from './accounting-retry';
-import {lockRequestDigest,verifyLockJournal,type OpeningLockInput} from './accounting-opening-lock';
+import {lockRequestDigest,retryOpeningLockTransaction,verifyLockJournal,type OpeningLockInput} from './accounting-opening-lock';
 import type {AccountingActor} from './accounting-server';
 
 export async function lockOpeningBalance(actor:AccountingActor,input:OpeningLockInput){
  const {workspaceId,userId}=actor;
  const {openingSetId,expectedJournalEntryId,payloadDigest,reason,evidenceRef}=input;
  const requestDigest=lockRequestDigest(userId,input);
- try{return await retryAccountingTransaction(()=>prisma.$transaction(async tx=>{
+ try{return await retryOpeningLockTransaction(()=>prisma.$transaction(async tx=>{
   await serializeAccountingWrite(tx,workspaceId);
   // Row locks also order revocations that do not take the Workspace gate.
   // In Serializable, a concurrent committed row change forces a whole retry.
@@ -42,7 +41,6 @@ export async function lockOpeningBalance(actor:AccountingActor,input:OpeningLock
   return result(locked.lockedAt);
  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:20000}));}
  catch(e){
-  if(isAccountingSerializationFailure(e))throw new DraftError('CONCURRENT_ACCOUNTING_CHANGE');
   if(e instanceof AccountingError)throw new DraftError(e.message,e.status);
   throw e;
  }

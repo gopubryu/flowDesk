@@ -25,6 +25,20 @@ test('lock matches exact ordered posted projection to a separately rehashed draf
  for(const value of [{...journal,entryDate:new Date('2025-01-02')},{...journal,source:'manual'},{...journal,status:'draft'},{...journal,lines:journal.lines.slice(1)},...([{debit:'999999999999999998'},{vendorId:'bad'},{position:9},{accountId:'bad'}].map(change=>({...journal,lines:[{...journal.lines[0],...change},journal.lines[1]]})))])assert.throws(()=>verifyLockJournal(payload,digest(payload),date,value),/JOURNAL_DIVERGED/);
  assert.throws(()=>verifyLockJournal(payload,'x',date,journal),/PAYLOAD_CORRUPT/);
 });
+test('lock retries only transaction conflicts, exhausting at a bounded API conflict code',async()=>{
+ const {retryOpeningLockTransaction}=await load();
+ for(const conflict of [{code:'P2034'},{code:'P2010',meta:{code:'40001'}},{code:'P2010',meta:{code:'40P01'}}]){
+  let attempts=0;
+  assert.equal(await retryOpeningLockTransaction(async()=>{if(++attempts<3)throw conflict;return 'committed';}),'committed');
+  assert.equal(attempts,3);
+  attempts=0;
+  await assert.rejects(retryOpeningLockTransaction(async()=>{attempts++;throw conflict;}),{message:'CONCURRENT_ACCOUNTING_CHANGE',status:409});
+  assert.equal(attempts,3);
+ }
+ for(const error of [{code:'P2010',meta:{code:'23505'}},{code:'P2010',meta:{code:'P0001'}},{code:'40P01'}]){
+  let attempts=0;await assert.rejects(retryOpeningLockTransaction(async()=>{attempts++;throw error;}),e=>e===error);assert.equal(attempts,1);
+ }
+});
 test('lock route and display contract do not expose evidence via ledger',()=>{
  const ledger=readFileSync('lib/accounting-ledger-read.ts','utf8');
  assert.match(ledger,/"OpeningBalanceSet"/);

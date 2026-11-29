@@ -1,6 +1,19 @@
 import {AccountingError,object} from './accounting-domain';
 import {digest,type DraftLine} from './accounting-opening-draft';
 import {verifyOpeningPayload} from './accounting-opening-post';
+import {isAccountingSerializationFailure} from './accounting-retry';
+
+// Raw queries can surface PostgreSQL deadlock as P2010 instead of P2034.
+// Keep that extra retry classification specific to the opening-lock transaction.
+export async function retryOpeningLockTransaction<T>(work:()=>Promise<T>):Promise<T>{
+ for(let attempt=1;;attempt++){
+  try{return await work();}catch(error){
+   const rawDeadlock=error!==null&&typeof error==='object'&&'code' in error&&error.code==='P2010'&&'meta' in error&&(error.meta as {code?:string}|null)?.code==='40P01';
+   if(!rawDeadlock&&!isAccountingSerializationFailure(error))throw error;
+   if(attempt===3)throw new AccountingError('CONCURRENT_ACCOUNTING_CHANGE',409);
+  }
+ }
+}
 
 export function parseOpeningLock(value:unknown){
  const v=object(value);

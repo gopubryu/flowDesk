@@ -151,8 +151,8 @@ jobs:
           skipped=$(grep -E '^# skipped [0-9]+$' integration-output.txt | awk '{print $3}')
           failed=$(grep -E '^# fail [0-9]+$' integration-output.txt | awk '{print $3}')
           lock_passed=$(awk '/^ok [0-9]+ - opening lock / && !/ # SKIP/ {n++} END {print n+0}' integration-output.txt)
-          if [ "$skipped" != 0 ] || [ "$failed" != 0 ] || [ "$lock_passed" -ne 9 ] || [ "$(( ${passed:-0} - lock_passed ))" -lt 90 ]; then
-            echo "::error::Expected 90 baseline and 9 opening-lock scenarios, with no failures or skips (pass=$passed lock=$lock_passed fail=$failed skip=$skipped)."
+          if [ "$skipped" != 0 ] || [ "$failed" != 0 ] || [ "$lock_passed" -ne 11 ] || [ "$(( ${passed:-0} - lock_passed ))" -lt 90 ]; then
+            echo "::error::Expected 90 baseline and 11 opening-lock scenarios, with no failures or skips (pass=$passed lock=$lock_passed fail=$failed skip=$skipped)."
             exit 1
           fi
           echo "integration pass=$passed skipped=$skipped"
@@ -160,9 +160,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # 90 pre-lock baseline plus 9 lock scenarios.
-          if [ "${passed:-0}" -lt 99 ]; then
-            echo "::error::Expected at least 99 executed integration scenarios, got ${passed:-0}."
+          # 90 pre-lock baseline plus 11 lock scenarios.
+          if [ "${passed:-0}" -lt 101 ]; then
+            echo "::error::Expected at least 101 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit
