@@ -53,9 +53,25 @@ export function OpeningCsvPreview({workspaceId,booksStartDate,allowed}:{workspac
   try{
    const r=await fetch("/api/accounting/opening-csv/post",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(confirmation),cache:"no-store"});const data=await r.json();
    if(!r.ok){setDraftError(data.error??"잠정 게시에 실패했습니다.");setReload(x=>x+1);return;}
-   const id=data.journal?.id;if(typeof id!=="string")throw new Error();setDraft(d=>d?{...d,openingJournalId:id}:d);
+   const id=data.journal?.id;if(typeof id!=="string")throw new Error();setDraft(d=>d?{...d,openingJournalId:id}:d);setReload(x=>x+1);
   }catch{setDraftError("게시 결과를 확인하지 못했습니다. 저장된 초안을 다시 조회합니다.");setReload(x=>x+1);}
   finally{saving.current=false;setSavingUi(false);}
+ }
+ async function lock(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();
+  if(!allowed||!draft?.canClose||draft.openingStatus!=="tentative"||!draft.openingSetId||!draft.openingJournalId||!draft.payloadDigest||saving.current)return;
+  const form=new FormData(event.currentTarget),reason=String(form.get("reason")??"").trim(),evidenceRef=String(form.get("evidenceRef")??"").trim();
+  if(!reason||!evidenceRef||!form.has("reconciled")||!form.has("noUnresolvedDifferences"))return;
+  if(!window.confirm("대조를 확인한 현재 기초잔액을 잠글까요? 전표와 장부 금액은 그대로이며 잠금 해제는 지원하지 않습니다."))return;
+  saving.current=true;setSavingUi(true);setDraftError("");
+  try{
+   const r=await fetch("/api/accounting/opening-csv/lock",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({workspaceId,openingSetId:draft.openingSetId,expectedJournalEntryId:draft.openingJournalId,payloadDigest:draft.payloadDigest,reason,evidenceRef,reconciled:true,noUnresolvedDifferences:true}),cache:"no-store"});
+   const data=await r.json();
+   if(!r.ok){setDraftError(`[${r.status}] ${data.error??"기초잔액을 잠그지 못했습니다."}`);return;}
+   if(data.status!=="locked"||data.openingSetId!==draft.openingSetId)throw new Error();
+   setDraft({...draft,openingStatus:"locked"});
+  }catch{setDraftError("잠금 결과를 확인하지 못했습니다. 저장된 초안을 다시 조회합니다.");}
+  finally{saving.current=false;setSavingUi(false);setReload(x=>x+1);}
  }
  function refreshDraft(){clear();setDraft(null);setDraftError("");setReload(x=>x+1);}
  const p=result?.preview;
@@ -78,7 +94,19 @@ export function OpeningCsvPreview({workspaceId,booksStartDate,allowed}:{workspac
    {draftError&&<p>{draftError}</p>}
    {draft?.preview?<div data-testid="opening-csv-saved-draft">
     <p>잠정 초안 · 개정 {draft.revision} · 기준일 {draft.asOfDate} · 후보 게시일 {draft.entryDate}</p>
-    {draft.openingJournalId?<p><Link className="text-primary underline" href={`/accounting/journals/${draft.openingJournalId}`}>잠정 기초·미확정 전표 보기</Link> · 장부 반영됨 · 초안 교체 불가</p>:draft.canPost&&<Button type="button" disabled={!confirmation||savingUi} onClick={()=>void post()}>잠정 기초전표 게시</Button>}
+    {draft.openingJournalId?<p><Link className="text-primary underline" href={`/accounting/journals/${draft.openingJournalId}`}>{draft.openingStatus==="locked"?"기초잔액 잠금 전표 보기":"잠정 기초·미확정 전표 보기"}</Link> · 장부 반영됨 · 초안 교체 불가</p>:draft.canPost&&<Button type="button" disabled={!confirmation||savingUi} onClick={()=>void post()}>잠정 기초전표 게시</Button>}
+    {draft.openingStatus==="locked"&&<p role="status">기초잔액 잠금 · 장부 금액은 그대로이며 전체 기초 검증이나 세무 인증은 아닙니다.</p>}
+    {draft.openingStatus==="tentative"&&<form onSubmit={lock} aria-label="기초잔액 잠금" className="space-y-2">
+     <p>외부 자료는 시스템이 검증하지 않습니다. 원본·계좌번호 등 민감정보 대신 문서명, 기준일, 버전만 적으세요.</p>
+     {!draft.canClose&&<p>잠금에는 명시적인 마감 권한이 필요합니다.</p>}
+     <fieldset disabled={!draft.canClose||savingUi} className="space-y-2">
+      <label className="block">잠금 사유<Input name="reason" required maxLength={240}/></label>
+      <label className="block">대조 자료 참조<Input name="evidenceRef" required maxLength={240}/></label>
+      <label className="block"><input type="checkbox" name="reconciled" required/> 결산 자료와 대조를 완료했습니다</label>
+      <label className="block"><input type="checkbox" name="noUnresolvedDifferences" required/> 미해결 차이가 없습니다</label>
+      <Button type="submit">기초잔액 잠금</Button>
+     </fieldset>
+    </form>}
     {!draft.openingJournalId&&draft.stale&&<p>현재 상태와 불일치 — 확정 전표, 마감 또는 설정·매핑을 확인하세요.</p>}
     <p>저장 차변 / 대변: {formatLedgerAmount(draft.preview.candidateTotals.debit)} / {formatLedgerAmount(draft.preview.candidateTotals.credit)}</p>
     <table><thead><tr><th>계정</th><th>거래처</th><th>차변</th><th>대변</th></tr></thead><tbody>{draft.preview.openingLines.map((l,i)=><tr key={i}><td>{l.accountCode??"-"} {l.accountName}</td><td>{l.vendorCode??"-"} {l.vendorName}</td><td>{formatLedgerAmount(l.debit)}</td><td>{formatLedgerAmount(l.credit)}</td></tr>)}</tbody></table>

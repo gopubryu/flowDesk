@@ -34,6 +34,6 @@ test("draft slice is additive, exposes GET/POST only, and owns an isolated upgra
  const route=text("app/api/accounting/opening-csv/draft/route.ts");
  assert.deepEqual([...route.matchAll(/export async function (GET|POST|PUT|PATCH|DELETE)\(/g)].map(x=>x[1]),["GET","POST"]);
  assert.match(text("prisma/schema.prisma"),/model OpeningCsvDraft\s*\{\s*workspaceId\s+String\s+@id/);
- const ci=text(".github/workflows/integration-tests.yml");for(const v of ["accounting-opening-draft-upgrade.ts","0152d7639efcdb337a416991feb551c722ee3f9a","-lt 90"])assert.ok(ci.includes(v),v);
+ const ci=text(".github/workflows/integration-tests.yml");for(const v of ["accounting-opening-draft-upgrade.ts","0152d7639efcdb337a416991feb551c722ee3f9a","-lt 99"])assert.ok(ci.includes(v),v);
  assert.match(text("scripts/accounting-opening-ui-e2e.ts"),/잠정 초안 저장/);
 });

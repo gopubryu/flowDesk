@@ -800,6 +800,12 @@ model OpeningBalanceSet {
   journalEntry JournalEntry @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: Restrict)
   draft OpeningCsvDraft?
   postedBy String
+  lockedAt DateTime?
+  lockedBy String?
+  lockReason String? @db.VarChar(240)
+  lockEvidenceRef String? @db.VarChar(240)
+  lockPayloadDigest String? @db.Char(64)
+  lockRequestDigest String? @db.Char(64)
   @@unique([workspaceId, id])
   @@unique([workspaceId, journalEntryId])
 }

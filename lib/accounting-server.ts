@@ -64,7 +64,8 @@ async function validate(tx: Prisma.TransactionClient, workspaceId: string, entry
 export async function getJournal(workspaceId: string, id: string) {
   const entry = await prisma.journalEntry.findFirst({ where: { workspaceId, id }, include: entryInclude });
   if (!entry) throw new AccountingError("Not found", 404);
-  return serializeJournal(entry);
+  const [opening]=entry.source==="opening"?await prisma.$queryRaw<{status:string}[]>`SELECT status FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId} AND "journalEntryId"=${id}`:[];
+  return {...serializeJournal(entry),...(opening?.status==="locked"?{openingLocked:true}:{})};
 }
 
 export async function saveAccount(actor: AccountingActor, value: unknown, id?: string) {

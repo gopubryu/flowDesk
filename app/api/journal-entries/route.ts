@@ -7,7 +7,9 @@ export async function GET(req: Request) {
   try {
     const { workspaceId } = await requireResolvedWorkspace(new URL(req.url).searchParams.get("workspaceId"), [WorkspaceRole.ADMIN, WorkspaceRole.OPERATOR, WorkspaceRole.VIEWER]);
     const rows = await prisma.journalEntry.findMany({ where: { workspaceId }, orderBy: [{ entryDate: "desc" }, { id: "asc" }], include: entryInclude });
-    return NextResponse.json(rows.map(serializeJournal));
+    const locked=rows.some(r=>r.source==="opening")?await prisma.$queryRaw<{journalEntryId:string}[]>`SELECT "journalEntryId" FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId} AND status='locked'`:[];
+    const ids=new Set(locked.map(r=>r.journalEntryId));
+    return NextResponse.json(rows.map(r=>({...serializeJournal(r),...(r.source==="opening"&&ids.has(r.id)?{openingLocked:true}:{})})));
   } catch (error) { return accountingResponseError(error); }
 }
 export async function POST(req: Request) {

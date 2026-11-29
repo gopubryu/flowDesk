@@ -88,6 +88,14 @@ jobs:
           git cat-file -e '10ed3a0050aa26ad41fa9082b19a161b849234db:prisma/schema.prisma'
       - name: Verify additive tentative-post upgrade preserves prior draft
         run: npx tsx scripts/accounting-opening-draft-upgrade.ts tentative-post
+      - name: Fetch and verify pinned opening balance lock upgrade base
+        run: |
+          git fetch --no-tags --depth=1 origin 294507950d762e2ca754a74bea52043e97c3c14e
+          git cat-file -e '294507950d762e2ca754a74bea52043e97c3c14e^{commit}'
+          git cat-file -e '294507950d762e2ca754a74bea52043e97c3c14e:prisma/schema.prisma'
+          test "$(git rev-parse '294507950d762e2ca754a74bea52043e97c3c14e^{tree}')" = 89439152cee068cb966084e4f75ab694ccb53905
+      - name: Verify additive opening balance lock upgrade from actual merge
+        run: npx tsx scripts/accounting-opening-draft-upgrade.ts opening-lock
       - run: npm test
       - run: npm run build
       - name: Start HTTP server for auth cookie E2E
@@ -141,14 +149,20 @@ jobs:
           # A green run must come from executed scenarios, never from a silent skip.
           passed=$(grep -E '^# pass [0-9]+$' integration-output.txt | awk '{print $3}')
           skipped=$(grep -E '^# skipped [0-9]+$' integration-output.txt | awk '{print $3}')
+          failed=$(grep -E '^# fail [0-9]+$' integration-output.txt | awk '{print $3}')
+          lock_passed=$(awk '/^ok [0-9]+ - opening lock / && !/ # SKIP/ {n++} END {print n+0}' integration-output.txt)
+          if [ "$skipped" != 0 ] || [ "$failed" != 0 ] || [ "$lock_passed" -ne 9 ] || [ "$(( ${passed:-0} - lock_passed ))" -lt 90 ]; then
+            echo "::error::Expected 90 baseline and 9 opening-lock scenarios, with no failures or skips (pass=$passed lock=$lock_passed fail=$failed skip=$skipped)."
+            exit 1
+          fi
           echo "integration pass=$passed skipped=$skipped"
           if [ "${skipped:-0}" -ne 0 ]; then
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # Existing 83 scenarios + 7 tentative posting scenarios.
-                    if [ "${passed:-0}" -lt 90 ]; then
-                      echo "::error::Expected at least 90 executed integration scenarios, got ${passed:-0}."
+          # 90 pre-lock baseline plus 9 lock scenarios.
+          if [ "${passed:-0}" -lt 99 ]; then
+            echo "::error::Expected at least 99 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit
