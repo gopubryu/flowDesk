@@ -65,9 +65,10 @@ async function view(tx:Tx,a:Actor,s:Awaited<ReturnType<typeof context>>,r:Row,ha
 }
 export function getOpeningDraft(a:Actor):Promise<DraftView>{return withLedgerSnapshot(a,async tx=>{
  const s=await context(tx,a);
- const [row]=await tx.$queryRaw<(Row & {journalEntryId:string|null})[]>`SELECT d."revision",d."asOfDate",d."entryDate",d."payload",d."payloadDigest",d."snapshotDigest",s."journalEntryId" FROM "OpeningCsvDraft" d LEFT JOIN "OpeningBalanceSet" s ON (s."workspaceId",s."id")=(d."workspaceId",d."openingSetId") WHERE d."workspaceId"=${a.workspaceId}`;
+ const [row]=await tx.$queryRaw<(Row & {journalEntryId:string|null;openingSetId:string|null;openingStatus:DraftView["openingStatus"]})[]>`SELECT d."revision",d."asOfDate",d."entryDate",d."payload",d."payloadDigest",d."snapshotDigest",s."journalEntryId",s.id AS "openingSetId",s.status AS "openingStatus" FROM "OpeningCsvDraft" d LEFT JOIN "OpeningBalanceSet" s ON (s."workspaceId",s."id")=(d."workspaceId",d."openingSetId") WHERE d."workspaceId"=${a.workspaceId}`;
  if(!row)return {completeness:"not_validated",revision:0,stale:false,staleReasons:[],preview:null,asOfDate:null,entryDate:null,payloadDigest:null,snapshotDigest:null,canPost:await canPost(tx,a),openingJournalId:null};
- return view(tx,a,s,row,!!await posted(tx,a.workspaceId)&&!row.journalEntryId,row.journalEntryId);
+ const grant=await tx.accountingGrant.findUnique({where:{workspaceId_userId:a},select:{canClose:true}});
+ return {...await view(tx,a,s,row,!!await posted(tx,a.workspaceId)&&!row.journalEntryId,row.journalEntryId),openingSetId:row.openingSetId,openingStatus:row.openingStatus,canClose:grant?.canClose===true};
 });}
 export async function saveOpeningDraft(a:Actor,upload:Upload,meta:{previewDigest:string;expectedRevision:number}){
  const input=parseOpening(upload),{workspaceId,userId}=a;
@@ -102,7 +103,7 @@ export async function postOpeningDraft(a:Actor,meta:ReturnType<typeof parseOpeni
   const exact=row.revision===meta.expectedRevision&&row.payloadDigest===meta.payloadDigest&&row.snapshotDigest===meta.snapshotDigest;
   if(row.openingSetId){
    const [set]=await tx.$queryRaw<{journalEntryId:string;postedBy:string;status:string}[]>`SELECT "journalEntryId","postedBy","status" FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId} AND "id"=${row.openingSetId}`;
-   if(!exact||set?.postedBy!==userId||set.status!=="tentative")throw new DraftError("ALREADY_POSTED");
+   if(!exact||set?.postedBy!==userId||(set.status!=="tentative"&&set.status!=="locked"))throw new DraftError("ALREADY_POSTED");
    verifyOpeningPayload(row.payload,row.payloadDigest);
    const original=await tx.journalEntry.findFirst({where:{workspaceId,id:set.journalEntryId,status:"posted",source:"opening"},include:entryInclude});
    if(!original)throw new DraftError("PAYLOAD_CORRUPT");

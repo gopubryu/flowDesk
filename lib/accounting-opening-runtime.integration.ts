@@ -96,6 +96,8 @@ async function draftSetup(c:Awaited<ReturnType<typeof setup>>){
  const get=(ws=workspaceId)=>GET(request(ws));
  return {ids,preview,save,get,POST,request};
 }
+// GET adds report-only lock fields that a save response does not carry; state them exactly.
+const getView=(saved:Record<string,unknown>,canClose=false)=>({...saved,openingSetId:null,openingStatus:null,canClose});
 test("opening draft CAS and real database audit failures leave no partial write",{skip:!enabled},()=>scenario(async(c,f)=>{
  const {prisma,workspaceId}=c;c.as(f.operator);const d=await draftSetup(c);
  const initial=await openingState(prisma,workspaceId),ledger=await c.ledger();assert.equal(initial.grants.length,0);
@@ -113,7 +115,7 @@ test("opening draft CAS and real database audit failures leave no partial write"
   assert.deepEqual(await openingState(prisma,workspaceId),before);assert.deepEqual(await json(await d.get(),200),row);
  }
  await failAudit(0);
- const first=await json(await d.save(hash,0),200);assert.equal(first.revision,1);assert.deepEqual(await json(await d.get(),200),first);
+ const first=await json(await d.save(hash,0),200);assert.equal(first.revision,1);assert.deepEqual(await json(await d.get(),200),getView(first));
  await failAudit(1);
  assert.equal(process.env.CI,"true","lock observation requires disposable CI PostgreSQL");
  const {PrismaClient}=await import("@prisma/client"),observerUrl=new URL(process.env.TEST_DATABASE_URL!);observerUrl.searchParams.set("connection_limit","1");
@@ -171,7 +173,7 @@ test("opening draft guards stale input, authorization and posted activity and ke
  assert.equal(row.debit,saved.preview.candidateTotals.debit);assert.equal(row.credit,row.debit);assert.doesNotMatch(JSON.stringify(row.payload),/marker|accountCode|vendorName/);
  assert.equal(canonicalDigest(row.payload),row.payloadDigest);assert.equal(row.payloadDigest,saved.payloadDigest);
  assert.deepEqual(row.payload,saved.preview.openingLines.map(({accountId,vendorId,debit,credit}:DraftLine)=>({accountId,vendorId,debit,credit})));
- assert.deepEqual(await json(await d.get(),200),saved);
+ assert.deepEqual(await json(await d.get(),200),getView(saved));
  const snapshot=async()=>({state:await openingState(prisma,workspaceId),ledger:await c.ledger(),stored:await rows()});
  const cases=[
   {label:"settings",reasons:["SNAPSHOT_CHANGED"],change:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2024-12-31")}}),undo:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2025-01-01")}})},
@@ -194,7 +196,7 @@ test("opening draft guards stale input, authorization and posted activity and ke
    if(fixture.label==="vendor")assert.ok(draftView.preview.openingLines.some((l:{vendorId:string;vendorCode:string})=>l.vendorId===d.ids.p.id&&l.vendorCode==="P2"));
    assert.deepEqual(await snapshot(),changed,`${fixture.label}: stale GET`);
   }finally{await fixture.undo();}
-  assert.deepEqual(await json(await d.get(),200),saved,`${fixture.label}: restored fixture`);
+  assert.deepEqual(await json(await d.get(),200),getView(saved),`${fixture.label}: restored fixture`);
  }
  const draft=before.entries.find(x=>x.status==="draft")!;
  await prisma.journalEntry.update({where:{id:draft.id},data:{status:"posted",processedAt:new Date()}});
@@ -450,4 +452,212 @@ test("opening post lets another workspace commit a close while blocked on its ow
   assert.deepEqual(final.books.entries.filter(j=>j.source!=="opening"),before.books.entries);
   assert.deepEqual(await openingWriteState(db,foreign),committed);
  });
+}));
+
+async function readyToLock(c:Awaited<ReturnType<typeof setup>>,f:WorkspaceFixture,closeGrant=true){
+ const x=await readyToPost(c,f);await x.grant();
+ const {journal}=await json(await x.post(),200),{prisma,workspaceId}=c;
+ const [set]=await openingSets(prisma,workspaceId);assert.ok(set);
+ if(closeGrant)await prisma.accountingGrant.create({data:{workspaceId,userId:f.operator.id,canPost:false,canClose:true}});
+ const {POST}=await import('../app/api/accounting/opening-csv/lock/route');
+ const input={workspaceId,openingSetId:set.id,expectedJournalEntryId:journal.id,payloadDigest:x.meta.payloadDigest,reason:'Fixture close review',evidenceRef:'Fixture statement 2024-12-31 v1',reconciled:true,noUnresolvedDifferences:true};
+ const lock=(more:Record<string,unknown>={})=>POST(integrationRequest('/api/accounting/opening-csv/lock',{method:'POST',body:JSON.stringify({...input,...more})}));
+ return {x,input,lock,set,journal};
+}
+
+test('opening lock authorizes only explicit close; preserves opening and ledger through a closed month and exact replay',{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,foreign=f.workspaceB.id,{x,input,lock,set,journal}=await readyToLock(c,f);
+ const actor={workspaceId,userId:f.admin.id},opKey={workspaceId_userId:{workspaceId,userId:f.operator.id}};
+ const {changeAccountingPeriod}=await import('./accounting-period-server');
+ await changeAccountingPeriod(actor,'2025-01','close',{reason:'Fixture period close'});
+ await prisma.accountingGrant.update({where:{workspaceId_userId:actor},data:{canClose:false}});
+ const before=await openingState(prisma,workspaceId),other=await openingState(prisma,foreign),draft=await openingDraftRow(prisma,workspaceId);
+ c.as(null);await json(await lock(),401);c.as(f.viewer);assert.match((await json(await lock(),403)).error,/마감 권한/);
+ c.as(f.admin);assert.equal((await json(await lock(),403)).code,'LOCK_FORBIDDEN');
+ c.as(f.operator);await json(await lock({workspaceId:foreign}),403);
+ assert.equal((await json(await lock({openingSetId:crypto.randomUUID()}),404)).code,'LOCK_SET_NOT_FOUND');
+ for(const invalid of [{evidenceRef:''},{reason:''},{reconciled:false},{noUnresolvedDifferences:false}])await json(await lock(invalid),400);
+ for(const mismatch of [{payloadDigest:'0'.repeat(64)},{expectedJournalEntryId:crypto.randomUUID()}])assert.equal((await json(await lock(mismatch),409)).code,'LOCK_CONFLICT');
+ assert.deepEqual(await openingSets(prisma,workspaceId),[set]);assert.deepEqual(await openingState(prisma,workspaceId),before);
+ const {GET:j}=await import('../app/api/accounting/ledger/journal/route'),{GET:g}=await import('../app/api/accounting/ledger/general/route'),{GET:t}=await import('../app/api/accounting/ledger/trial-balance/route');
+ const reportCases=[[j,'journal','&limit=1','2025-01-01'],[g,'general',`&accountId=${x.d.ids.bank.id}`,'2025-01-01'],[t,'trial-balance','','2025-02-01']] as const;
+ const reports=async()=>Promise.all(reportCases.map(async([get,path,opts,from])=>json(await get(integrationRequest(`/api/accounting/ledger/${path}?workspaceId=${workspaceId}&from=${from}&to=2025-02-28${opts}`)),200)));
+ const old=await reports();assert.ok(old[0].nextCursor);assert.equal(old[1].account.closingNet,'10');assert.equal(old[2].totals.openingDebitBalance,'10');
+ const locked=await json(await lock(),200);assert.equal(locked.status,'locked');assert.equal(locked.journalEntryId,journal.id);
+ assert.deepEqual(await json(await lock({reason:` ${input.reason} `}),200),locked);
+ const [metadata]=await prisma.$queryRaw<{lockedAt:Date;lockedBy:string;lockReason:string;lockEvidenceRef:string;lockPayloadDigest:string;lockRequestDigest:string}[]>`SELECT "lockedAt","lockedBy","lockReason","lockEvidenceRef","lockPayloadDigest","lockRequestDigest" FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId} AND id=${set.id}`;
+ assert.ok(metadata);assert.equal(metadata.lockedAt.toISOString(),locked.lockedAt);assert.equal(metadata.lockedBy,f.operator.id);assert.equal(metadata.lockReason,input.reason);assert.equal(metadata.lockEvidenceRef,input.evidenceRef);assert.equal(metadata.lockPayloadDigest,input.payloadDigest);assert.match(metadata.lockRequestDigest,/^[a-f0-9]{64}$/);
+ for(const change of [{reason:'different'},{evidenceRef:'different'},{payloadDigest:'0'.repeat(64)}])assert.equal((await json(await lock(change),409)).code,'LOCK_CONFLICT');
+ await prisma.accountingGrant.update({where:opKey,data:{canClose:false}});assert.equal((await json(await lock(),403)).code,'LOCK_FORBIDDEN');await prisma.accountingGrant.update({where:opKey,data:{canClose:true}});
+ await prisma.workspaceMember.update({where:opKey,data:{isActive:false}});await json(await lock(),403);await prisma.workspaceMember.update({where:opKey,data:{isActive:true}});
+ await prisma.accountingGrant.update({where:{workspaceId_userId:actor},data:{canClose:true}});c.as(f.admin);assert.equal((await json(await lock(),409)).code,'LOCK_CONFLICT');
+ assert.equal((await json(await x.post(),200)).journal.id,journal.id);
+ assert.equal((await json(await x.post({expectedRevision:2}),409)).code,'ALREADY_POSTED');
+ assert.equal((await json(await x.d.save(x.hash,1),409)).code,'ALREADY_POSTED');
+ const {POST:reverse}=await import('../app/api/journal-entries/[id]/reverse/route');
+ const blocked=await reverse(integrationRequest(`/api/journal-entries/${journal.id}/reverse`,{method:'POST',body:JSON.stringify({workspaceId,entryDate:'2025-02-01'})}),{params:Promise.resolve({id:journal.id})});
+ assert.equal(blocked.status,409);assert.deepEqual(await blocked.json(),{error:'OPENING_REVERSE_FORBIDDEN'});
+ await prisma.accountingGrant.update({where:{workspaceId_userId:actor},data:{canClose:false}});
+ const after=await openingState(prisma,workspaceId);const {audit,...unchanged}=after,{audit:prior,grants:_beforeGrants,...rest}=before,{grants:_afterGrants,...actual}=unchanged;assert.deepEqual(actual,rest);
+ const added=audit.filter(a=>a.action==='OPENING_BALANCE_LOCKED');assert.equal(added.length,1);assert.equal(added[0].actorUserId,f.operator.id);assert.equal(added[0].resourceId,set.id);assert.deepEqual(added[0].after,{status:'locked',journalEntryId:journal.id,payloadDigest:input.payloadDigest,reason:input.reason,evidenceRef:input.evidenceRef,reconciled:true,noUnresolvedDifferences:true});assert.deepEqual(audit.filter(a=>a.action!=='OPENING_BALANCE_LOCKED'),prior);
+ assert.deepEqual(await openingDraftRow(prisma,workspaceId),draft);assert.deepEqual(await openingState(prisma,foreign),other);
+ const fresh=await reports();for(const [i,report] of fresh.entries()){
+  assert.equal(report.openingCompleteness,'not_verified');assert.equal(report.openingTentative,false);assert.equal(report.openingLocked,true);
+  assert.equal(report.queryHash,old[i].queryHash);assert.notEqual(report.datasetVersion,old[i].datasetVersion);
+  assert.deepEqual(report.totals,old[i].totals);assert.deepEqual(report.account,old[i].account);
+  const strip=(rows:Record<string,unknown>[])=>rows.map(({openingStatus,openingTentative,openingLocked,...row})=>{void openingStatus;void openingTentative;void openingLocked;return row;});
+  assert.deepEqual(strip(report.rows),strip(old[i].rows));assert.ok(!JSON.stringify(report).includes(input.evidenceRef));
+  const [get,path,opts,from]=reportCases[i];await json(await get(integrationRequest(`/api/accounting/ledger/${path}?workspaceId=${workspaceId}&from=${from}&to=2025-02-28${opts}&datasetVersion=${old[i].datasetVersion}${old[i].nextCursor?`&cursor=${encodeURIComponent(old[i].nextCursor)}`:''}`)),409);
+ }
+}));
+
+test('opening lock fails closed on diverged journal and audit insert failure',{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,{lock,set,journal}=await readyToLock(c,f);c.as(f.operator);
+ const line=await prisma.journalLine.findFirstOrThrow({where:{workspaceId,entryId:journal.id,position:0}});
+ await prisma.journalLine.update({where:{id:line.id},data:{credit:'16'}});
+ assert.equal((await json(await lock(),409)).code,'JOURNAL_DIVERGED');assert.deepEqual(await openingSets(prisma,workspaceId),[set]);
+ await prisma.journalLine.update({where:{id:line.id},data:{credit:line.credit}});
+ const before=await openingState(prisma,workspaceId),draft=await openingDraftRow(prisma,workspaceId),name=`opening_lock_failure_${crypto.randomUUID().replaceAll('-','')}`;
+ assert.match(workspaceId,/^[a-zA-Z0-9_-]+$/);
+ await prisma.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture lock audit failure'; END; $$`);
+ try{
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON "AuditLog" FOR EACH ROW WHEN (NEW."workspaceId"='${workspaceId}' AND NEW.action='OPENING_BALANCE_LOCKED') EXECUTE FUNCTION ${name}()`);
+  await json(await lock(),500);assert.deepEqual(await openingSets(prisma,workspaceId),[set]);assert.deepEqual(await openingDraftRow(prisma,workspaceId),draft);assert.deepEqual(await openingState(prisma,workspaceId),before);
+ }finally{await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${name} ON "AuditLog"`);await prisma.$executeRawUnsafe(`DROP FUNCTION ${name}()`);}
+ assert.equal((await json(await lock(),200)).status,'locked');
+}));
+
+for(const revocation of ['grant','membership'] as const)for(const lockFirst of [false,true])test(`opening lock and ${revocation} revocation: ${lockFirst?'lock commits first':'revocation commits first'}`,{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,{lock,set}=await readyToLock(c,f),userId=f.operator.id;c.as(f.operator);
+ const revoke=(tx:RaceTx)=>revocation==='grant'?tx.$executeRaw`UPDATE "AccountingGrant" SET "canClose"=false WHERE "workspaceId"=${workspaceId} AND "userId"=${userId}`:tx.$executeRaw`UPDATE "WorkspaceMember" SET "isActive"=false WHERE "workspaceId"=${workspaceId} AND "userId"=${userId}`;
+ const before=await openingState(prisma,workspaceId);
+ const table=revocation==='grant'?'AccountingGrant':'WorkspaceMember';
+ const waiting=(db:RaceDb,blocker:number,mutation:boolean)=>waitForOpeningWriter(()=>db.$queryRaw<{pid:number}[]>`SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE ${mutation?`UPDATE "${table}"%`:`SELECT % FROM "${table}"%FOR SHARE%`} AND ${blocker}::int=ANY(pg_blocking_pids(pid))`,'auth row waiter must be blocked by the exact holder');
+ const action='OPENING_BALANCE_LOCKED';
+ if(!lockFirst){await withOpeningObserver(async(db,hold,start)=>{
+  const h=await hold(revoke),request=start(lock);await waiting(db,h.pid,false);assert.deepEqual(await openingSets(db,workspaceId),[set]);h.release();await json(await request,403);
+ });}else{
+  const barrier=parseInt(crypto.randomUUID().slice(0,7),16)+1,name=`opening_lock_wait_${crypto.randomUUID().replaceAll('-','')}`;
+  assert.match(workspaceId,/^[a-zA-Z0-9_-]+$/);
+  await prisma.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(${barrier}); RETURN NEW; END; $$`);
+  try{
+   await prisma.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON "AuditLog" FOR EACH ROW WHEN (NEW."workspaceId"='${workspaceId}' AND NEW.action='${action}') EXECUTE FUNCTION ${name}()`);
+   await withOpeningObserver(async(db,hold,start)=>{
+    const h=await hold(advisory(barrier)),request=start(lock),pid=await auditWait(db,barrier,h.pid);
+    // Product grant updates wait at the Workspace gate; direct member updates wait on the held membership row.
+    const {saveAccountingGrant}=await import('./accounting-admin-server');
+    const rival=start(async()=>revocation==='grant'?(await saveAccountingGrant({workspaceId,userId:f.admin.id},{targetUserId:userId,canPost:false,canClose:false,reason:'Fixture revoke'})).canClose===false:await revoke(db)===1);
+    if(revocation==='grant')await workspaceWait(db,pid);else await waiting(db,pid,true);
+    assert.deepEqual(await openingSets(db,workspaceId),[set]);h.release();
+    assert.equal((await json(await request,200)).status,'locked');assert.equal(await rival,true);await json(await lock(),403);
+   });
+  }finally{await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${name} ON "AuditLog"`);await prisma.$executeRawUnsafe(`DROP FUNCTION ${name}()`);}
+ }
+ const after=await openingState(prisma,workspaceId);assert.deepEqual(after.entries,before.entries);assert.deepEqual(after.periods,before.periods);assert.deepEqual(after.onboarding,before.onboarding);
+ assert.equal((await openingSets(prisma,workspaceId))[0].status,lockFirst?'locked':'tentative');assert.equal(after.audit.filter(a=>a.action===action).length,lockFirst?1:0);
+ if(revocation==='grant')assert.equal((await prisma.accountingGrant.findUniqueOrThrow({where:{workspaceId_userId:{workspaceId,userId}}})).canClose,false);
+ else assert.equal((await prisma.workspaceMember.findUniqueOrThrow({where:{workspaceId_userId:{workspaceId,userId}}})).isActive,false);
+}));
+
+test('opening lock loses to a committed product grant revocation at the Workspace gate',{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,{lock}=await readyToLock(c,f),userId=f.operator.id;c.as(f.operator);
+ const {saveAccountingGrant}=await import('./accounting-admin-server');
+ const reason='Fixture product revoke before lock',before=await openingState(prisma,workspaceId);
+ const setState=(db:RaceDb)=>db.$queryRaw`SELECT to_jsonb(s) AS row FROM "OpeningBalanceSet" s WHERE "workspaceId"=${workspaceId}`;
+ const sets=await setState(prisma),draft=await openingDraftRow(prisma,workspaceId),foreign=await openingState(prisma,f.workspaceB.id);
+ const grantWhere={workspaceId_userId:{workspaceId,userId}},key=parseInt(crypto.randomUUID().slice(0,7),16)+1,name=`opening_product_revoke_${crypto.randomUUID().replaceAll('-','')}`;
+ assert.match(workspaceId,/^[a-zA-Z0-9_-]+$/);
+ await prisma.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(${key}); RETURN NEW; END; $$`);
+ try{
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON "AuditLog" FOR EACH ROW WHEN (NEW."workspaceId"='${workspaceId}' AND NEW.action='ACCOUNTING_GRANT_CHANGED') EXECUTE FUNCTION ${name}()`);
+  await withOpeningObserver(async(db,hold,start)=>{
+   const barrier=await hold(advisory(key));
+   const grant=start(()=>saveAccountingGrant({workspaceId,userId:f.admin.id},{targetUserId:userId,canPost:false,canClose:false,reason}));
+   const writer=await auditWait(db,key,barrier.pid),request=start(lock),waiter=await workspaceWait(db,writer);
+   assert.notEqual(waiter,writer);assert.equal((await db.accountingGrant.findUniqueOrThrow({where:grantWhere})).canClose,true);
+   assert.deepEqual(await openingState(db,workspaceId),before);assert.deepEqual(await setState(db),sets);
+   barrier.release();assert.deepEqual(await grant,{userId,canClose:false,canPost:false});
+   const committed=await db.accountingGrant.findUniqueOrThrow({where:grantWhere});assert.equal(committed.canClose,false);
+   const audits=await db.auditLog.findMany({where:{workspaceId,action:'ACCOUNTING_GRANT_CHANGED'}});assert.equal(audits.length,1);
+   assert.equal(audits[0].actorUserId,f.admin.id);assert.equal(audits[0].resourceId,committed.id);assert.equal(audits[0].reason,reason);
+   assert.deepEqual(audits[0].before,{canPost:false,canClose:true});assert.deepEqual(audits[0].after,{userId,canPost:false,canClose:false,selfChange:false,selfConfirmed:false});
+   assert.equal((await json(await request,403)).code,'LOCK_FORBIDDEN');
+   const {grants,audit,...books}=await openingState(db,workspaceId),{grants:priorGrants,audit:priorAudit,...priorBooks}=before;
+   assert.deepEqual(grants,priorGrants.map(g=>g.userId===userId?committed:g));
+   assert.deepEqual(audit.filter(a=>a.id!==audits[0].id),priorAudit);assert.deepEqual(books,priorBooks);
+   assert.deepEqual(await setState(db),sets);assert.deepEqual(await openingDraftRow(db,workspaceId),draft);assert.deepEqual(await openingState(db,f.workspaceB.id),foreign);
+  });
+ }finally{await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${name} ON "AuditLog"`);await prisma.$executeRawUnsafe(`DROP FUNCTION ${name}()`);}
+}));
+
+test('opening lock exhausts injected PostgreSQL 40P01 with 409 and no partial writes',{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,{lock}=await readyToLock(c,f);c.as(f.operator);
+ const name=`opening_lock_sqlstate_${crypto.randomUUID().replaceAll('-','')}`,seq=`${name}_seq`;
+ assert.match(workspaceId,/^[a-zA-Z0-9_-]+$/);
+ const setState=()=>prisma.$queryRaw`SELECT to_jsonb(s) AS row FROM "OpeningBalanceSet" s WHERE "workspaceId"=${workspaceId}`;
+ const before=await openingState(prisma,workspaceId),sets=await setState(),draft=await openingDraftRow(prisma,workspaceId);
+ await prisma.$executeRawUnsafe(`CREATE SEQUENCE ${seq}`);
+ try{
+  await prisma.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${seq}'); RAISE EXCEPTION 'fixture injected 40P01' USING ERRCODE='40P01'; END; $$`);
+  try{
+   await prisma.$executeRawUnsafe(`CREATE TRIGGER ${name} AFTER UPDATE ON "OpeningBalanceSet" FOR EACH ROW WHEN (NEW."workspaceId"='${workspaceId}' AND NEW.status='locked') EXECUTE FUNCTION ${name}()`);
+   assert.equal((await json(await lock(),409)).code,'CONCURRENT_ACCOUNTING_CHANGE');
+   const [attempts]=await prisma.$queryRawUnsafe<{last_value:bigint;is_called:boolean}[]>(`SELECT last_value,is_called FROM ${seq}`);
+   assert.equal(attempts.is_called,true);assert.equal(attempts.last_value,BigInt(3));
+   assert.deepEqual(await setState(),sets);assert.deepEqual(await openingDraftRow(prisma,workspaceId),draft);assert.deepEqual(await openingState(prisma,workspaceId),before);
+  }finally{await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${name} ON "OpeningBalanceSet"`);await prisma.$executeRawUnsafe(`DROP FUNCTION ${name}()`);}
+ }finally{await prisma.$executeRawUnsafe(`DROP SEQUENCE ${seq}`);}
+ assert.equal((await json(await lock(),200)).status,'locked');
+ assert.equal(await prisma.auditLog.count({where:{workspaceId,action:'OPENING_BALANCE_LOCKED'}}),1);
+}));
+
+for(const lockFirst of [false,true])test(`opening lock and month close serialize: ${lockFirst?'lock first':'close first'}`,{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,{lock,set}=await readyToLock(c,f);c.as(f.operator);
+ const {changeAccountingPeriod}=await import('./accounting-period-server');
+ const close=()=>changeAccountingPeriod({workspaceId,userId:f.admin.id},'2025-01','close',{reason:'Fixture month close'});
+ const before=await openingState(prisma,workspaceId),draft=await openingDraftRow(prisma,workspaceId);
+ const action=lockFirst?'OPENING_BALANCE_LOCKED':'ACCOUNTING_PERIOD_CLOSED',barrier=parseInt(crypto.randomUUID().slice(0,7),16)+1,name=`opening_lock_close_${crypto.randomUUID().replaceAll('-','')}`;
+ assert.match(workspaceId,/^[a-zA-Z0-9_-]+$/);
+ await prisma.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(${barrier}); RETURN NEW; END; $$`);
+ try{
+  await prisma.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON "AuditLog" FOR EACH ROW WHEN (NEW."workspaceId"='${workspaceId}' AND NEW.action='${action}') EXECUTE FUNCTION ${name}()`);
+  await withOpeningObserver(async(db,hold,start)=>{
+   const holder=await hold(advisory(barrier));
+   const first=start<unknown>(lockFirst?lock:close),pid=await auditWait(db,barrier,holder.pid);
+   const second=start<unknown>(lockFirst?close:lock);await workspaceWait(db,pid);
+   assert.deepEqual(await openingSets(db,workspaceId),[set]);
+   assert.equal(await db.accountingPeriod.count({where:{workspaceId,yearMonth:'2025-01',closedAt:{not:null}}}),0);
+   holder.release();
+   const lockResult=await (lockFirst?first:second),closeResult=await (lockFirst?second:first);
+   assert.ok(lockResult instanceof Response);assert.equal((await json(lockResult,200)).status,'locked');assert.equal((closeResult as Awaited<ReturnType<typeof close>>).status,'closed');
+  });
+ }finally{await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${name} ON "AuditLog"`);await prisma.$executeRawUnsafe(`DROP FUNCTION ${name}()`);}
+ const after=await openingState(prisma,workspaceId);assert.deepEqual(after.entries,before.entries);assert.deepEqual(after.onboarding,before.onboarding);assert.deepEqual(await openingDraftRow(prisma,workspaceId),draft);
+ assert.equal(after.periods.filter(p=>p.yearMonth==='2025-01'&&p.closedAt).length,1);
+ const events=after.audit.filter(a=>a.action==='OPENING_BALANCE_LOCKED'||a.action==='ACCOUNTING_PERIOD_CLOSED');assert.equal(events.length,2);
+ assert.equal(events.find(a=>a.action==='OPENING_BALANCE_LOCKED')?.actorUserId,f.operator.id);
+ assert.equal(events.find(a=>a.action==='ACCOUNTING_PERIOD_CLOSED')?.actorUserId,f.admin.id);
+}));
+
+test('opening lock lets another workspace commit while its Workspace row is held',{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,{lock,set}=await readyToLock(c,f),foreign=f.workspaceB.id;c.as(f.operator);
+ const {changeAccountingPeriod}=await import('./accounting-period-server');
+ const otherActor={workspaceId:foreign,userId:f.admin.id};
+ await prisma.workspaceMember.upsert({where:{workspaceId_userId:otherActor},create:{...otherActor,role:'ADMIN'},update:{role:'ADMIN',isActive:true}});
+ await prisma.workspace.update({where:{id:foreign},data:{booksStartDate:new Date('2025-01-01')}});
+ const before=await openingState(prisma,workspaceId),other=await openingState(prisma,foreign);
+ await prisma.accountingGrant.create({data:{...otherActor,canPost:false,canClose:true}});
+ await withOpeningObserver(async(db,hold,start)=>{
+  const holder=await hold(tx=>tx.$queryRaw`SELECT id FROM "Workspace" WHERE id=${workspaceId} FOR NO KEY UPDATE`),request=start(lock);
+  const pid=await workspaceWait(db,holder.pid);
+  const rival=start(()=>changeAccountingPeriod(otherActor,'2025-01','close',{reason:'Independent fixture close'}));
+  const deadline=Promise.withResolvers<never>(),timer=setTimeout(()=>deadline.reject(new Error('foreign close did not finish while lock was blocked')),3000);
+  try{assert.equal((await Promise.race([rival,deadline.promise])).status,'closed');}finally{clearTimeout(timer);}
+  assert.equal(await db.auditLog.count({where:{workspaceId:foreign,action:'ACCOUNTING_PERIOD_CLOSED'}}),1);
+  assert.equal(await workspaceWait(db,holder.pid),pid);assert.deepEqual(await openingSets(db,workspaceId),[set]);
+  holder.release();assert.equal((await json(await request,200)).status,'locked');
+ });
+ const after=await openingState(prisma,workspaceId),otherAfter=await openingState(prisma,foreign);
+ assert.deepEqual(after.entries,before.entries);assert.deepEqual(after.periods,before.periods);assert.equal(after.audit.filter(a=>a.action==='OPENING_BALANCE_LOCKED').length,1);
+ assert.deepEqual(otherAfter.entries,other.entries);assert.equal(otherAfter.periods.filter(p=>p.yearMonth==='2025-01'&&p.closedAt).length,1);assert.deepEqual(await openingSets(prisma,foreign),[]);
 }));
