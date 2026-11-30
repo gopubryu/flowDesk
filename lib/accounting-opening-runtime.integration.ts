@@ -96,6 +96,8 @@ async function draftSetup(c:Awaited<ReturnType<typeof setup>>){
  const get=(ws=workspaceId)=>GET(request(ws));
  return {ids,preview,save,get,POST,request};
 }
+// GET adds report-only lock fields that a save response does not carry; state them exactly.
+const getView=(saved:Record<string,unknown>,canClose=false)=>({...saved,openingSetId:null,openingStatus:null,canClose});
 test("opening draft CAS and real database audit failures leave no partial write",{skip:!enabled},()=>scenario(async(c,f)=>{
  const {prisma,workspaceId}=c;c.as(f.operator);const d=await draftSetup(c);
  const initial=await openingState(prisma,workspaceId),ledger=await c.ledger();assert.equal(initial.grants.length,0);
@@ -113,7 +115,7 @@ test("opening draft CAS and real database audit failures leave no partial write"
   assert.deepEqual(await openingState(prisma,workspaceId),before);assert.deepEqual(await json(await d.get(),200),row);
  }
  await failAudit(0);
- const first=await json(await d.save(hash,0),200);assert.equal(first.revision,1);assert.deepEqual(await json(await d.get(),200),first);
+ const first=await json(await d.save(hash,0),200);assert.equal(first.revision,1);assert.deepEqual(await json(await d.get(),200),getView(first));
  await failAudit(1);
  assert.equal(process.env.CI,"true","lock observation requires disposable CI PostgreSQL");
  const {PrismaClient}=await import("@prisma/client"),observerUrl=new URL(process.env.TEST_DATABASE_URL!);observerUrl.searchParams.set("connection_limit","1");
@@ -171,7 +173,7 @@ test("opening draft guards stale input, authorization and posted activity and ke
  assert.equal(row.debit,saved.preview.candidateTotals.debit);assert.equal(row.credit,row.debit);assert.doesNotMatch(JSON.stringify(row.payload),/marker|accountCode|vendorName/);
  assert.equal(canonicalDigest(row.payload),row.payloadDigest);assert.equal(row.payloadDigest,saved.payloadDigest);
  assert.deepEqual(row.payload,saved.preview.openingLines.map(({accountId,vendorId,debit,credit}:DraftLine)=>({accountId,vendorId,debit,credit})));
- assert.deepEqual(await json(await d.get(),200),saved);
+ assert.deepEqual(await json(await d.get(),200),getView(saved));
  const snapshot=async()=>({state:await openingState(prisma,workspaceId),ledger:await c.ledger(),stored:await rows()});
  const cases=[
   {label:"settings",reasons:["SNAPSHOT_CHANGED"],change:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2024-12-31")}}),undo:()=>prisma.workspace.update({where:{id:workspaceId},data:{booksStartDate:new Date("2025-01-01")}})},
@@ -194,7 +196,7 @@ test("opening draft guards stale input, authorization and posted activity and ke
    if(fixture.label==="vendor")assert.ok(draftView.preview.openingLines.some((l:{vendorId:string;vendorCode:string})=>l.vendorId===d.ids.p.id&&l.vendorCode==="P2"));
    assert.deepEqual(await snapshot(),changed,`${fixture.label}: stale GET`);
   }finally{await fixture.undo();}
-  assert.deepEqual(await json(await d.get(),200),saved,`${fixture.label}: restored fixture`);
+  assert.deepEqual(await json(await d.get(),200),getView(saved),`${fixture.label}: restored fixture`);
  }
  const draft=before.entries.find(x=>x.status==="draft")!;
  await prisma.journalEntry.update({where:{id:draft.id},data:{status:"posted",processedAt:new Date()}});

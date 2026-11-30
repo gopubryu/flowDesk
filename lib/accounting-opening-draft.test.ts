@@ -37,3 +37,12 @@ test("draft slice is additive, exposes GET/POST only, and owns an isolated upgra
  const ci=text(".github/workflows/integration-tests.yml");for(const v of ["accounting-opening-draft-upgrade.ts","0152d7639efcdb337a416991feb551c722ee3f9a","-lt 101"])assert.ok(ci.includes(v),v);
  assert.match(text("scripts/accounting-opening-ui-e2e.ts"),/잠정 초안 저장/);
 });
+test("draft GET adds explicit lock fields that save responses lack, and runtime comparisons state them exactly",()=>{
+ const text=(p:string)=>readFileSync(new URL(`../${p}`,import.meta.url),"utf8");
+ const server=text("lib/accounting-opening-draft-server.ts"),runtime=text("lib/accounting-opening-runtime.integration.ts");
+ assert.match(server,/openingSetId:row\.openingSetId,openingStatus:row\.openingStatus,canClose:grant\?\.canClose===true/);
+ assert.match(server,/return view\(tx,a,s,\{revision,asOfDate/);
+ assert.match(runtime,/const getView=\(saved:Record<string,unknown>,canClose=false\)=>\(\{\.\.\.saved,openingSetId:null,openingStatus:null,canClose\}\)/);
+ for(const exact of ["assert.deepEqual(await json(await d.get(),200),getView(first))","assert.deepEqual(await json(await d.get(),200),getView(saved))","getView(saved),`${fixture.label}: restored fixture`"])assert.ok(runtime.includes(exact),exact);
+ assert.ok(!runtime.includes("assert.deepEqual(await json(await d.get(),200),first)")&&!runtime.includes("assert.deepEqual(await json(await d.get(),200),saved)"));
+});
