@@ -317,9 +317,34 @@ test("null-vendor activity groups are read separately and never count against th
 test("UI names the three count units, shows unknown internal amounts and lists the affected vendors",()=>{
  const ui=readFileSync("app/accounting/recon/page.tsx","utf8");
  for(const v of ["비교키 일치","금액·등식 차이 항목","자료누락·미지정 진단","미확인","partners","recon-error"])assert.ok(ui.includes(v),v);
+ assert.ok(ui.includes("금액이 같아도 비교키 일치로 세지 않습니다"));
 });
 test("E2E races use one matcher reference for route/unroute, explicit upstream/delivery/page barriers and no frame-based settling",()=>{
  const e=readFileSync("scripts/accounting-recon-ui-e2e.ts","utf8");
  assert.match(e,/page\.unroute\(matcher,handler\)/);assert.doesNotMatch(e,/unroute\(\(\)\s*=>/);assert.doesNotMatch(e,/requestAnimationFrame/);
  for(const v of ["await route.fetch()","delivered","jsonDone","fetchDone","ignoreAbort","gate","route.abort"])assert.ok(e.includes(v),v);
+});
+
+test("a vendor pair that equals the external figure in an account with unassigned activity is not a match: it joins the account diagnosis",()=>{
+ // internal GL 30 = P 20 + unassigned 10; external GL 30 and external P 20. The 10 may belong to P, so equality is not proven.
+ const {p,m}=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,20,0,20,0"]);
+ const sub:InternalSub[]=[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,20,0)},{accountId:"a",vendorId:null,vendorCode:null,vendorName:null,figures:fig(0,10,0)}];
+ const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:p.sub,mapping:m});
+ assert.equal(r.matchedCount,1,"only the GL key is a proven match");
+ // the only difference is the independent external integrity one (external GL 30 vs its own detail 20); no vendor row is produced
+ assert.deepEqual(r.rows,[]);assert.deepEqual(r.consistency.map(c=>[c.side,c.code]),[["external","GL_SUB_MISMATCH"]]);assert.equal(r.differenceCount,1);
+ const un=r.unverifiable.filter(u=>u.code==="INTERNAL_PARTNER_UNASSIGNED");
+ assert.equal(un.length,1);assert.deepEqual(un[0].partners?.map(x=>x.vendorId),["v1"]);
+ // same rule for a differing pair: diagnosis partner, neither matched nor difference
+ const d=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,25,0,25,0"]);
+ const r2=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:d.p.gl,externalSub:d.p.sub,mapping:d.m});
+ assert.deepEqual([r2.matchedCount,r2.rows.length,r2.unverifiableCount],[1,0,1]);assert.deepEqual(r2.consistency.map(c=>c.side),["external"]);
+ assert.deepEqual(r2.unverifiable[0].partners?.map(x=>x.vendorId),["v1"]);
+ // an account without unassigned activity keeps the normal vendor match
+ const r3=compareRecon({gl:[gl("a",fig(0,20,0),true)],sub:[sub[0]],externalGl:sc(["account,AR,a","partner,P,v1"],["AR,0,0,20,0,20,0"],[]).p.gl,externalSub:p.sub,mapping:m});
+ assert.deepEqual([r3.matchedCount,r3.differenceCount,r3.unverifiableCount],[2,0,0]);
+});
+test("the over-cap message names the real unit: 5,000 comparison keys",()=>{
+ const e=new ReconError("TOO_MANY_ACCOUNTS");
+ assert.match(e.message,/비교 키 5,000개/);assert.doesNotMatch(e.message,/5,000행/);
 });

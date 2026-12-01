@@ -18,7 +18,7 @@ const messages={
  DUP_ROW:"중복된 키 또는 키 조합이 있습니다.",DUP_MAP_KEY:"같은 종류의 외부 키가 매핑 파일에 두 번 있습니다.",ALIAS_DUPLICATE_TARGET:"서로 다른 외부 키가 같은 대상 ID로 연결되어 있습니다. 자동 합산하지 않습니다.",
  UNMAPPED_ACCOUNT_KEY:"외부 계정 키가 매핑 파일에 없습니다.",UNMAPPED_PARTNER_KEY:"외부 거래처 키가 매핑 파일에 없습니다.",
  UNKNOWN_ACCOUNT:"현재 사업공간에 없는 계정 ID입니다.",UNKNOWN_VENDOR:"현재 사업공간에 없는 거래처 ID입니다.",NOT_PARTNER_ACCOUNT:"거래처별 자료는 거래처 입력 필수(partnerRequired) 계정에만 사용할 수 있습니다.",
- NOT_ELIGIBLE:"기초잔액 잠금이 끝난 이관 사업장에서만 월별 비교를 볼 수 있습니다.",TOO_MANY_ACCOUNTS:"비교 대상이 상한(5,000행)을 넘어 부분 결과를 만들지 않고 중단했습니다.",
+ NOT_ELIGIBLE:"기초잔액 잠금이 끝난 이관 사업장에서만 월별 비교를 볼 수 있습니다.",TOO_MANY_ACCOUNTS:"비교 대상이 상한(비교 키 5,000개)을 넘어 부분 결과를 만들지 않고 중단했습니다.",
 } as const;
 export type ReconCode=keyof typeof messages;
 export type ReconIssue={file:ReconFile|"request";row?:number;code:ReconCode;message:string};
@@ -192,8 +192,9 @@ export function compareRecon(input:CompareInput){
   const i=s?.figures??zero,cmp=compareFigures(i,e.figures),eq:ReconRowCode[]=e.equationHolds?[]:["EXTERNAL_EQUATION"];
   // unknownInternal: the internal amount of this vendor cannot be proven (unassigned lines in the account), so it is shown as unknown (null), never as 0.
   const push=(codes:ReconRowCode[],unknownInternal=false)=>rows.push({scope:"partner",accountId,accountCode:a.code,accountName:a.name,accountActive:a.active,vendorId:vendorId||null,vendorCode:s?.vendorCode??null,vendorName:s?.vendorName??null,externalKey:e.accountKey,externalPartnerKey:e.partnerKey,internal:unknownInternal?null:str(i),external:str(e.figures),codes});
-  if(cmp.length&&unassigned.has(accountId)){
-   // Internal lines without a vendor might belong to this vendor: the difference is not provable, so it is neither allocated nor counted. Only the external-only equation failure stays.
+  if(unassigned.has(accountId)){
+   // Internal lines without a vendor might belong to this vendor: neither a difference nor an equality is provable, so the pair is neither allocated, matched nor counted as a difference.
+   // It is listed as an affected vendor of the account diagnosis. Only the external-only equation failure stays.
    unver(accountId,"INTERNAL_PARTNER_UNASSIGNED");affected.set(accountId,[...(affected.get(accountId)??[]),who]);if(eq.length)push(eq,true);continue;
   }
   const codes=[...eq,...cmp];if(codes.length)push(codes);else matched++;
