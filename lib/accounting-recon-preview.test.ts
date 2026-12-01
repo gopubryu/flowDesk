@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
+import {RECON_ROW_LIMIT} from "./accounting-recon-preview";
+import {reconPreviewInSnapshot} from "./accounting-recon-preview-snapshot";
 import {ReconError,assertPartnerAccounts,compareFigures,compareRecon,internalFigures,monthRange,parseReconCsv,parseReconTables,resolveMapping,validateTargets,reconHeaders,type InternalGl,type InternalSub,type ReconTables} from "./accounting-recon-preview";
 const B=(n:number|string)=>BigInt(n);
 const enc=(s:string)=>new TextEncoder().encode(s);
@@ -61,7 +63,7 @@ test("zero closing with opening or turnover is still compared; missing external 
  assert.deepEqual(by.a,["MISSING_EXTERNAL"]);
  assert.deepEqual(by.d,["MISSING_EXTERNAL"]);
  assert.equal(by.b,undefined);assert.equal(by.c,undefined);
- assert.equal(r.matchedCount,2);assert.equal(r.unresolvedCount,2);
+ assert.equal(r.matchedCount,2);assert.equal(r.differenceCount,2);assert.equal(r.unverifiableCount,0);
  const ext=parseReconTables(tables(["account,A,a"],["A,0,0,0,0,0,0"],[]));
  const mm=resolveMapping(ext);
  const r2=compareRecon({gl:[gl("a",fig(0,50,50))],sub:[],externalGl:ext.gl,externalSub:[],mapping:mm});
@@ -91,10 +93,10 @@ test("AR/AP subledger rows compare per account+vendor and tie to GL on both side
  // external side: subledger missing / GL missing / mismatch
  const noSub=parseReconTables(tables(["account,AR,a"],["AR,0,0,30,0,30,0"],[]));
  const rs=compareRecon({gl:[gl("a",fig(0,0,0),true)],sub:[],externalGl:noSub.gl,externalSub:[],mapping:resolveMapping(noSub)});
- assert.ok(rs.consistency.some(c=>c.code==="MISSING_SUBSIDIARY"));
+ assert.ok(rs.unverifiable.some(u=>u.code==="DETAIL_NOT_PROVIDED"));assert.equal((rs.consistency as {code:string}[]).some(c=>c.code==="MISSING_SUBSIDIARY"),false);
  const noGl=parseReconTables(tables(["account,AR,a","partner,P,v1"],[],["AR,P,0,0,5,0,5,0"]));
  const rg=compareRecon({gl:[gl("a",fig(0,0,0),true)],sub:[],externalGl:[],externalSub:noGl.sub,mapping:resolveMapping(noGl)});
- assert.ok(rg.consistency.some(c=>c.code==="MISSING_GL"));
+ assert.ok(rg.unverifiable.some(u=>u.code==="GL_NOT_PROVIDED"));assert.equal((rg.consistency as {code:string}[]).some(c=>c.code==="MISSING_GL"),false);
  const mis=parseReconTables(tables(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,10,0,10,0"]));
  const rm=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub:[sub[0]],externalGl:mis.gl,externalSub:mis.sub,mapping:resolveMapping(mis)});
  assert.ok(rm.consistency.some(c=>c.side==="external"&&c.code==="GL_SUB_MISMATCH"));
@@ -106,7 +108,7 @@ test("month range requires a completed month on or after books start",()=>{
  for(const bad of ["2025-1","2025-13","2024-12","2025-03","2025-04",202501,null])assert.equal(code(()=>monthRange(bad,"2025-01-15",now)),bad==="2024-12"||bad==="2025-03"||bad==="2025-04"?"MONTH_OUT_OF_RANGE":"INVALID_MONTH");
 });
 test("route and server keep S1 stateless, scoped and no-store",()=>{
- const route=readFileSync("app/api/accounting/recon-preview/route.ts","utf8"),server=readFileSync("lib/accounting-recon-preview-server.ts","utf8"),all=route+server;
+ const route=readFileSync("app/api/accounting/recon-preview/route.ts","utf8"),server=readFileSync("lib/accounting-recon-preview-server.ts","utf8")+readFileSync("lib/accounting-recon-preview-snapshot.ts","utf8"),all=route+server;
  assert.match(route,/export async function POST/);assert.doesNotMatch(route,/export async function (GET|PUT|PATCH|DELETE)/);
  assert.match(route,/WorkspaceRole\.ADMIN,WorkspaceRole\.OPERATOR/);assert.match(route,/no-store/);
  assert.match(server,/withLedgerSnapshot/);assert.match(server,/s.status='locked'/);assert.match(server,/e\.status='posted'/);
@@ -118,4 +120,100 @@ test("route and server keep S1 stateless, scoped and no-store",()=>{
 test("UI states the product-standard format and does not claim completion",()=>{
  const ui=readFileSync("app/accounting/recon/page.tsx","utf8");
  assert.match(ui,/제품 표준 CSV 형식만 지원/);assert.match(ui,/대사 완료·세무 인증이 아닙니다/);assert.doesNotMatch(ui,/taxReviewCount/);
+});
+
+// ---- QA correction: contract (detail = partnerRequired account detail, not AR/AP completeness), cap, floor, order ----
+const sc=(map:string[],g:string[],sb:string[])=>{const p=parseReconTables(tables(map,g,sb));return {p,m:resolveMapping(p)};};
+test("missing external detail is unverifiable, never a zero amount mismatch",()=>{
+ const {p,m}=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],[]);
+ const sub:InternalSub[]=[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,30,0)}];
+ const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:[],mapping:m});
+ assert.deepEqual(r.rows.filter(x=>x.scope==="partner"),[]);
+ assert.deepEqual(r.unverifiable.map(u=>[u.accountId,u.code]),[["a","DETAIL_NOT_PROVIDED"]]);
+ assert.deepEqual([r.differenceCount,r.unverifiableCount],[0,1]);
+ const two=sc(["account,AR,a","partner,P,v1","partner,Q,v2"],["AR,0,0,30,0,30,0"],["AR,P,0,0,10,0,10,0"]);
+ const sub2:InternalSub[]=[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,10,0)},{accountId:"a",vendorId:"v2",vendorCode:"Q",vendorName:"q",figures:fig(0,20,0)}];
+ const r2=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub:sub2,externalGl:two.p.gl,externalSub:two.p.sub,mapping:two.m});
+ assert.ok(r2.unverifiable.some(u=>u.code==="EXTERNAL_DETAIL_MISSING"&&u.vendorId==="v2"));
+ assert.equal(r2.rows.some(x=>x.vendorId==="v2"),false);
+ const z=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,0,0,0,0"]);
+ const r3=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:z.p.gl,externalSub:z.p.sub,mapping:z.m});
+ assert.ok(r3.rows.some(x=>x.scope==="partner"&&x.codes.includes("PERIOD_DEBIT_MISMATCH")));
+});
+test("GL and detail link gaps are symmetric; all-zero on every side is normal",()=>{
+ const noGl=sc(["account,AR,a","partner,P,v1"],[],["AR,P,0,0,0,0,0,0"]);
+ const zeroAll=compareRecon({gl:[gl("a",fig(0,0,0),true)],sub:[],externalGl:[],externalSub:noGl.p.sub,mapping:noGl.m});
+ assert.deepEqual([zeroAll.unverifiable.length,zeroAll.differenceCount],[0,0]);
+ const activeGl=compareRecon({gl:[gl("a",fig(0,5,0),true)],sub:[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,5,0)}],externalGl:[],externalSub:noGl.p.sub,mapping:noGl.m});
+ assert.ok(activeGl.unverifiable.some(u=>u.code==="GL_NOT_PROVIDED"));
+ const zeroGlOnly=sc(["account,AR,a"],["AR,0,0,0,0,0,0"],[]);
+ const z2=compareRecon({gl:[gl("a",fig(0,0,0),true)],sub:[],externalGl:zeroGlOnly.p.gl,externalSub:[],mapping:zeroGlOnly.m});
+ assert.deepEqual([z2.unverifiable.length,z2.differenceCount],[0,0]);
+});
+test("internal partnerRequired lines without a vendor are internal-unassigned, not external missing and never reassigned",()=>{
+ const {p,m}=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,10,0,10,0"]);
+ const sub:InternalSub[]=[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,10,0)},{accountId:"a",vendorId:null,vendorCode:null,vendorName:null,figures:fig(0,20,0)}];
+ const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:p.sub,mapping:m});
+ assert.deepEqual(r.unverifiable.filter(u=>u.code==="INTERNAL_PARTNER_UNASSIGNED").map(u=>[u.accountId,u.vendorId]),[["a",null]]);
+ assert.equal(r.rows.some(x=>x.vendorId===null&&x.scope==="partner"),false);
+ assert.equal(r.consistency.some(c=>c.side==="internal"),false);
+});
+test("comparison key cap counts unique GL+partner keys once and rejects beyond 5000",()=>{
+ const make=(n:number)=>Array.from({length:n},(_,i)=>gl(`a${i}`,fig(0,1,0)));
+ const empty=sc([],[],[]);
+ assert.equal(RECON_ROW_LIMIT,5000);
+ assert.doesNotThrow(()=>compareRecon({gl:make(5000),sub:[],externalGl:[],externalSub:[],mapping:empty.m}));
+ assert.equal(code(()=>compareRecon({gl:make(5001),sub:[],externalGl:[],externalSub:[],mapping:empty.m})),"TOO_MANY_ACCOUNTS");
+ const ids=Array.from({length:5000},(_,i)=>i),big=sc(ids.map(i=>`account,K${i},a${i}`),ids.map(i=>`K${i},0,0,1,0,1,0`),[]);
+ assert.doesNotThrow(()=>compareRecon({gl:make(5000),sub:[],externalGl:big.p.gl,externalSub:[],mapping:big.m}));
+ const sub=Array.from({length:2},(_,i):InternalSub=>({accountId:"a0",vendorId:`v${i}`,vendorCode:null,vendorName:null,figures:fig(0,1,0)}));
+ assert.equal(code(()=>compareRecon({gl:make(4999),sub,externalGl:[],externalSub:[],mapping:empty.m})),"TOO_MANY_ACCOUNTS");
+});
+const hdr=(f:keyof typeof reconHeaders)=>enc(reconHeaders[f].join(",")+"\n");
+function fakeTx(o:{gl?:unknown[];sub?:unknown[];locked?:boolean}={}){
+ const calls:{sql:string;values:unknown[]}[]=[];
+ const tx={workspace:{findUniqueOrThrow:async()=>({booksStartDate:new Date("2025-01-01T00:00:00Z")})},glAccount:{findMany:async()=>[]},vendor:{findMany:async()=>[]},
+  $queryRaw:async(q:{sql:string;values:unknown[]})=>{calls.push({sql:q.sql,values:q.values});
+   if(q.sql.includes("OpeningBalanceSet"))return o.locked===false?[]:[{id:"s"}];
+   return q.sql.includes('LEFT JOIN "Vendor"')?(o.sub??[]):(o.gl??[]);}};
+ return {tx,calls};
+}
+const input=(yearMonth="2025-01")=>({yearMonth,files:{recon_map:hdr("recon_map"),recon_gl:hdr("recon_gl"),recon_ar_ap:hdr("recon_ar_ap")}});
+const actor={workspaceId:"w",userId:"u"},now=new Date("2025-03-01T00:00:00Z");
+const run=async(fn:()=>Promise<unknown>)=>{try{await fn();}catch(e){return e instanceof ReconError?`${e.code}:${e.status}`:"OTHER";}return "NONE";};
+const glRow=(i:number)=>({accountId:`a${i}`,code:`C${i}`,name:`n${i}`,active:true,partnerRequired:false,od:"0",oc:"0",pd:"1",pc:"0"});
+test("S1 eligibility is decided before the month; locked set must link a posted opening entry on books start",async()=>{
+ const f=fakeTx({locked:false});
+ assert.equal(await run(()=>reconPreviewInSnapshot(f.tx as never,actor,input("not-a-month"),now)),"NOT_ELIGIBLE:409");
+ const g=fakeTx();
+ assert.equal(await run(()=>reconPreviewInSnapshot(g.tx as never,actor,input("not-a-month"),now)),"INVALID_MONTH:400");
+ const q=g.calls[0].sql;
+ assert.match(q,/s\.status='locked'/);assert.match(q,/e\.status='posted'/);assert.match(q,/e\.source='opening'/);assert.match(q,/"entryDate"/);assert.match(q,/"asOfDate"\s*\+\s*1/);
+});
+test("S1 aggregate queries floor at books start, are bounded to cap+1 and refuse over-cap results without partial output",async()=>{
+ const ok=fakeTx({gl:Array.from({length:5000},(_,i)=>glRow(i))});
+ const r=await reconPreviewInSnapshot(ok.tx as never,actor,input(),now);
+ assert.equal(r.differenceCount,5000);assert.equal(r.truncated,false);
+ const agg=ok.calls.filter(c=>!c.sql.includes("OpeningBalanceSet"));
+ assert.equal(agg.length,2);
+ for(const c of agg){assert.match(c.sql,/e\."entryDate">=(\$\d+|\?)::date/);assert.match(c.sql,/LIMIT\s+(\$\d+|\?)/);assert.ok(c.values.includes(5001));assert.ok(c.values.includes("2025-01-01"));}
+ const over=fakeTx({gl:Array.from({length:5001},(_,i)=>glRow(i))});
+ assert.equal(await run(()=>reconPreviewInSnapshot(over.tx as never,actor,input(),now)),"TOO_MANY_ACCOUNTS:400");
+ const overSub=fakeTx({sub:Array.from({length:5001},(_,i)=>({...glRow(i),partnerRequired:true,vendorId:`v${i}`,vendorCode:null,vendorName:null}))});
+ assert.equal(await run(()=>reconPreviewInSnapshot(overSub.tx as never,actor,input(),now)),"TOO_MANY_ACCOUNTS:400");
+});
+test("UI is a partnerRequired-account detail comparison with compatible file token, no stale result, target month and entry link",()=>{
+ const ui=readFileSync("app/accounting/recon/page.tsx","utf8"),home=readFileSync("app/accounting/page.tsx","utf8");
+ assert.doesNotMatch(ui,/외부 AR\/AP|>AR\/AP</);assert.match(ui,/거래처 필수 계정 상세/);assert.match(ui,/호환/);assert.match(ui,/AR\/AP 완전성/);
+ assert.match(ui,/onChange=\{/);assert.match(ui,/setResult\(null\)/);assert.match(ui,/data-testid="recon-target-month"/);
+ assert.match(ui,/검증불가/);assert.match(ui,/\/accounting\/start/);
+ assert.doesNotMatch(ui,/전체 일치|검증 완료/);
+ assert.match(home,/href="\/accounting\/recon"/);
+});
+test("CI wires the S1 browser E2E, the raised runtime guard and the named recon scenario guard",()=>{
+ const ci=readFileSync(".github/workflows/integration-tests.yml","utf8");
+ for(const v of ["scripts/accounting-recon-ui-e2e.ts","-lt 106","recon_passed","recon preview","set -o pipefail"])assert.ok(ci.includes(v),v);
+ const runtime=readFileSync("lib/accounting-recon-preview-runtime.integration.ts","utf8");
+ assert.equal([...runtime.matchAll(/^test\("recon preview /gm)].length,5);
+ assert.match(readFileSync("lib/runtime-api.integration.ts","utf8"),/accounting-recon-preview-runtime/);
 });

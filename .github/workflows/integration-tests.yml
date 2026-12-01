@@ -130,6 +130,8 @@ jobs:
         run: npx tsx scripts/accounting-ledger-ui-e2e.ts
       - name: Run opening CSV browser E2E
         run: npx tsx scripts/accounting-opening-ui-e2e.ts
+      - name: Run monthly reconciliation preview browser E2E
+        run: npx tsx scripts/accounting-recon-ui-e2e.ts
       - name: Upload accounting UI evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -151,8 +153,9 @@ jobs:
           skipped=$(grep -E '^# skipped [0-9]+$' integration-output.txt | awk '{print $3}')
           failed=$(grep -E '^# fail [0-9]+$' integration-output.txt | awk '{print $3}')
           lock_passed=$(awk '/^ok [0-9]+ - opening lock / && !/ # SKIP/ {n++} END {print n+0}' integration-output.txt)
-          if [ "$skipped" != 0 ] || [ "$failed" != 0 ] || [ "$lock_passed" -ne 11 ] || [ "$(( ${passed:-0} - lock_passed ))" -lt 90 ]; then
-            echo "::error::Expected 90 baseline and 11 opening-lock scenarios, with no failures or skips (pass=$passed lock=$lock_passed fail=$failed skip=$skipped)."
+          recon_passed=$(awk '/^ok [0-9]+ - recon preview / && !/ # SKIP/ {n++} END {print n+0}' integration-output.txt)
+          if [ "$skipped" != 0 ] || [ "$failed" != 0 ] || [ "$lock_passed" -ne 11 ] || [ "$recon_passed" -ne 5 ] || [ "$(( ${passed:-0} - lock_passed - recon_passed ))" -lt 90 ]; then
+            echo "::error::Expected 90 baseline, 11 opening-lock and 5 recon-preview scenarios, with no failures or skips (pass=$passed lock=$lock_passed recon=$recon_passed fail=$failed skip=$skipped)."
             exit 1
           fi
           echo "integration pass=$passed skipped=$skipped"
@@ -160,9 +163,9 @@ jobs:
             echo "::error::Integration suite skipped $skipped scenario(s); the isolated database was not exercised."
             exit 1
           fi
-          # 90 pre-lock baseline plus 11 lock scenarios.
-          if [ "${passed:-0}" -lt 103 ]; then
-            echo "::error::Expected at least 103 executed integration scenarios, got ${passed:-0}."
+          # 90 pre-lock baseline, 11 lock and 5 recon-preview scenarios.
+          if [ "${passed:-0}" -lt 106 ]; then
+            echo "::error::Expected at least 106 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit

@@ -147,36 +147,57 @@ const same=(a:Figures,b:Figures)=>a.openingNet===b.openingNet&&a.periodDebit===b
 
 export type ReconRow={scope:"gl"|"partner";accountId:string;accountCode:string;accountName:string;accountActive:boolean;vendorId:string|null;vendorCode:string|null;vendorName:string|null;externalKey:string|null;externalPartnerKey:string|null;
  internal:ReturnType<typeof str>;external:ReturnType<typeof str>;codes:ReconRowCode[]};
-export type Consistency={accountId:string;accountCode:string;side:"internal"|"external";code:"GL_SUB_MISMATCH"|"MISSING_SUBSIDIARY"|"MISSING_GL";gl:ReturnType<typeof str>;subledger:ReturnType<typeof str>};
+export type Consistency={accountId:string;accountCode:string;side:"internal"|"external";code:"GL_SUB_MISMATCH";gl:ReturnType<typeof str>;subledger:ReturnType<typeof str>};
+// Not an amount difference: the data needed to compare is absent or the internal books cannot be assigned. Never treated as 0.
+export type UnverifiableCode="DETAIL_NOT_PROVIDED"|"EXTERNAL_DETAIL_MISSING"|"GL_NOT_PROVIDED"|"INTERNAL_PARTNER_UNASSIGNED";
+export type Unverifiable={accountId:string;accountCode:string;accountName:string;vendorId:string|null;vendorCode:string|null;vendorName:string|null;code:UnverifiableCode};
 export type CompareInput={gl:InternalGl[];sub:InternalSub[];externalGl:ExternalGl[];externalSub:ExternalSub[];mapping:Mapping};
 
 export function compareRecon(input:CompareInput){
- const {mapping}=input,rows:ReconRow[]=[],consistency:Consistency[]=[];let matched=0;
+ const {mapping}=input,rows:ReconRow[]=[],consistency:Consistency[]=[],unverifiable:Unverifiable[]=[],seenU=new Set<string>();let matched=0;
  const acct=new Map(input.gl.map(a=>[a.accountId,a]));
  const extGl=new Map(input.externalGl.map(r=>[mapping.account.get(r.key)!,r]));
  const extSub=new Map(input.externalSub.map(r=>[`${mapping.account.get(r.accountKey)!}\0${mapping.partner.get(r.partnerKey)!}`,r]));
  const intSub=new Map(input.sub.map(s=>[`${s.accountId}\0${s.vendorId??""}`,s]));
- for(const id of new Set([...input.gl.filter(a=>hasActivity(a.figures)).map(a=>a.accountId),...extGl.keys()])){
+ const extDetailAccounts=new Set([...extSub.keys()].map(k=>k.split("\0")[0]));
+ const unver=(accountId:string,code:UnverifiableCode,s?:InternalSub|null)=>{
+  const id=`${accountId}\0${s?.vendorId??""}\0${code}`;if(seenU.has(id))return;seenU.add(id);const a=acct.get(accountId);
+  unverifiable.push({accountId,accountCode:a?.code??"",accountName:a?.name??"",vendorId:s?.vendorId??null,vendorCode:s?.vendorCode??null,vendorName:s?.vendorName??null,code});
+ };
+ // Cap: unique GL keys plus unique GL+partner keys, each counted once even if both sides carry it.
+ const glKeys=new Set([...input.gl.filter(a=>hasActivity(a.figures)).map(a=>a.accountId),...extGl.keys()]);
+ const subKeys=new Set([...[...intSub].filter(([,s])=>s.vendorId!==null&&hasActivity(s.figures)).map(([x])=>x),...extSub.keys()]);
+ if(glKeys.size+subKeys.size>RECON_ROW_LIMIT)throw new ReconError("TOO_MANY_ACCOUNTS");
+ for(const id of glKeys){
   const a=acct.get(id)!,e=extGl.get(id)??null,i=a.figures,codes:ReconRowCode[]=[];
   if(!e)codes.push("MISSING_EXTERNAL");else{if(!e.equationHolds)codes.push("EXTERNAL_EQUATION");codes.push(...compareFigures(i,e.figures));}
   if(codes.length)rows.push({scope:"gl",accountId:id,accountCode:a.code,accountName:a.name,accountActive:a.active,vendorId:null,vendorCode:null,vendorName:null,externalKey:e?.key??null,externalPartnerKey:null,internal:str(i),external:str(e?.figures??null),codes});else matched++;
  }
- for(const k of new Set([...[...intSub].filter(([,s])=>hasActivity(s.figures)).map(([x])=>x),...extSub.keys()])){
-  const s=intSub.get(k),e=extSub.get(k)??null,[accountId,vendorId]=k.split("\0"),a=acct.get(accountId)!,i=s?.figures??zero,codes:ReconRowCode[]=[];
-  if(!e)codes.push("MISSING_EXTERNAL");else{if(!e.equationHolds)codes.push("EXTERNAL_EQUATION");codes.push(...compareFigures(i,e.figures));}
-  if(codes.length)rows.push({scope:"partner",accountId,accountCode:a.code,accountName:a.name,accountActive:a.active,vendorId:vendorId||null,vendorCode:s?.vendorCode??null,vendorName:s?.vendorName??null,externalKey:e?.accountKey??null,externalPartnerKey:e?.partnerKey??null,internal:str(i),external:str(e?.figures??null),codes});else matched++;
+ for(const k of subKeys){
+  const s=intSub.get(k),e=extSub.get(k)??null,[accountId,vendorId]=k.split("\0"),a=acct.get(accountId)!;
+  if(!e){
+   // The external file gave no figure for this pair: unverifiable, not a comparison against 0.
+   if(s)unver(accountId,extDetailAccounts.has(accountId)?"EXTERNAL_DETAIL_MISSING":"DETAIL_NOT_PROVIDED",extDetailAccounts.has(accountId)?s:null);
+   continue;
+  }
+  const i=s?.figures??zero,codes:ReconRowCode[]=[];
+  if(!e.equationHolds)codes.push("EXTERNAL_EQUATION");codes.push(...compareFigures(i,e.figures));
+  if(codes.length)rows.push({scope:"partner",accountId,accountCode:a.code,accountName:a.name,accountActive:a.active,vendorId:vendorId||null,vendorCode:s?.vendorCode??null,vendorName:s?.vendorName??null,externalKey:e.accountKey,externalPartnerKey:e.partnerKey,internal:str(i),external:str(e.figures),codes});else matched++;
  }
- // GL ↔ partner-subledger consistency, per partnerRequired account, on each side.
+ // partnerRequired account detail ties to its GL on each side. Missing link data is unverifiable; internal lines without a vendor are never assigned to one.
  for(const a of input.gl.filter(x=>x.partnerRequired)){
-  const subs=input.sub.filter(s=>s.accountId===a.accountId).map(s=>s.figures).reduce(add,zero);
+  const subsOf=input.sub.filter(s=>s.accountId===a.accountId);
+  const subs=subsOf.map(s=>s.figures).reduce(add,zero);
   if(!same(subs,a.figures))consistency.push({accountId:a.accountId,accountCode:a.code,side:"internal",code:"GL_SUB_MISMATCH",gl:str(a.figures),subledger:str(subs)});
+  for(const s of subsOf)if(s.vendorId===null&&hasActivity(s.figures))unver(a.accountId,"INTERNAL_PARTNER_UNASSIGNED",s);
   const g=extGl.get(a.accountId)??null,list=[...extSub].filter(([k])=>k.startsWith(`${a.accountId}\0`)).map(([,r])=>r.figures);
   if(!g&&!list.length)continue;
   const sum=list.reduce(add,zero);
-  if(!g)consistency.push({accountId:a.accountId,accountCode:a.code,side:"external",code:"MISSING_GL",gl:null,subledger:str(sum)});
-  else if(!list.length){if(hasActivity(g.figures))consistency.push({accountId:a.accountId,accountCode:a.code,side:"external",code:"MISSING_SUBSIDIARY",gl:str(g.figures),subledger:null});}
+  if(!g){if(hasActivity(sum)||hasActivity(a.figures))unver(a.accountId,"GL_NOT_PROVIDED");}
+  else if(!list.length){if(hasActivity(g.figures)||subsOf.some(s=>s.vendorId!==null&&hasActivity(s.figures)))unver(a.accountId,"DETAIL_NOT_PROVIDED");}
   else if(!same(sum,g.figures))consistency.push({accountId:a.accountId,accountCode:a.code,side:"external",code:"GL_SUB_MISMATCH",gl:str(g.figures),subledger:str(sum)});
  }
  rows.sort((x,y)=>x.scope.localeCompare(y.scope)||x.accountCode.localeCompare(y.accountCode)||(x.vendorCode??"").localeCompare(y.vendorCode??"")||(x.vendorId??"").localeCompare(y.vendorId??""));
- return {rows,consistency,matchedCount:matched,unresolvedCount:rows.length+consistency.length};
+ unverifiable.sort((x,y)=>x.accountCode.localeCompare(y.accountCode)||x.code.localeCompare(y.code)||(x.vendorId??"").localeCompare(y.vendorId??""));
+ return {rows,consistency,unverifiable,matchedCount:matched,differenceCount:rows.length+consistency.length,unverifiableCount:unverifiable.length};
 }
