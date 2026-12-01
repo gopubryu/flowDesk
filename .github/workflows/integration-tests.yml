@@ -161,8 +161,8 @@ jobs:
             exit 1
           fi
           # 90 pre-lock baseline plus 11 lock scenarios.
-          if [ "${passed:-0}" -lt 101 ]; then
-            echo "::error::Expected at least 101 executed integration scenarios, got ${passed:-0}."
+          if [ "${passed:-0}" -lt 103 ]; then
+            echo "::error::Expected at least 103 executed integration scenarios, got ${passed:-0}."
             exit 1
           fi
       - run: npx tsc --noEmit
