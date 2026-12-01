@@ -59,11 +59,10 @@ test("zero closing with opening or turnover is still compared; missing external 
  const m=resolveMapping(parseReconTables(tables(["account,A,a","account,B,b","account,C,c"],[],[])));
  const p=parseReconTables(tables(["account,A,a","account,B,b","account,C,c"],["B,0,0,0,0,0,0","C,0,0,0,0,0,0"],[]));
  const r=compareRecon({gl:[gl("a",fig(0,50,50)),gl("b",fig(0,0,0)),gl("c",fig(0,0,0)),gl("d",fig(7,0,0))],sub:[],externalGl:p.gl,externalSub:[],mapping:m});
- const by=Object.fromEntries(r.rows.map(x=>[x.accountId,x.codes]));
- assert.deepEqual(by.a,["MISSING_EXTERNAL"]);
- assert.deepEqual(by.d,["MISSING_EXTERNAL"]);
- assert.equal(by.b,undefined);assert.equal(by.c,undefined);
- assert.equal(r.matchedCount,2);assert.equal(r.differenceCount,2);assert.equal(r.unverifiableCount,0);
+ // A missing external GL row (even with closing 0) is one unverifiable item, never a difference and never double counted.
+ assert.deepEqual(r.unverifiable.map(u=>[u.accountId,u.code]),[["a","GL_NOT_PROVIDED"],["d","GL_NOT_PROVIDED"]]);
+ assert.deepEqual(r.rows,[]);
+ assert.equal(r.matchedCount,2);assert.equal(r.differenceCount,0);assert.equal(r.unverifiableCount,2);
  const ext=parseReconTables(tables(["account,A,a"],["A,0,0,0,0,0,0"],[]));
  const mm=resolveMapping(ext);
  const r2=compareRecon({gl:[gl("a",fig(0,50,50))],sub:[],externalGl:ext.gl,externalSub:[],mapping:mm});
@@ -193,7 +192,7 @@ test("S1 eligibility is decided before the month; locked set must link a posted 
 test("S1 aggregate queries floor at books start, are bounded to cap+1 and refuse over-cap results without partial output",async()=>{
  const ok=fakeTx({gl:Array.from({length:5000},(_,i)=>glRow(i))});
  const r=await reconPreviewInSnapshot(ok.tx as never,actor,input(),now);
- assert.equal(r.differenceCount,5000);assert.equal(r.truncated,false);
+ assert.deepEqual([r.differenceCount,r.unverifiableCount,r.truncated],[0,5000,false]);
  const agg=ok.calls.filter(c=>!c.sql.includes("OpeningBalanceSet"));
  assert.equal(agg.length,2);
  for(const c of agg){assert.match(c.sql,/e\."entryDate">=(\$\d+|\?)::date/);assert.match(c.sql,/LIMIT\s+(\$\d+|\?)/);assert.ok(c.values.includes(5001));assert.ok(c.values.includes("2025-01-01"));}
@@ -212,8 +211,66 @@ test("UI is a partnerRequired-account detail comparison with compatible file tok
 });
 test("CI wires the S1 browser E2E, the raised runtime guard and the named recon scenario guard",()=>{
  const ci=readFileSync(".github/workflows/integration-tests.yml","utf8");
- for(const v of ["scripts/accounting-recon-ui-e2e.ts","-lt 106","recon_passed","recon preview","set -o pipefail"])assert.ok(ci.includes(v),v);
+ for(const v of ["scripts/accounting-recon-ui-e2e.ts","-lt 108","recon_passed","recon preview","set -o pipefail"])assert.ok(ci.includes(v),v);
  const runtime=readFileSync("lib/accounting-recon-preview-runtime.integration.ts","utf8");
- assert.equal([...runtime.matchAll(/^test\("recon preview /gm)].length,5);
+ assert.equal([...runtime.matchAll(/^test\("recon preview /gm)].length,7);
  assert.match(readFileSync("lib/runtime-api.integration.ts","utf8"),/accounting-recon-preview-runtime/);
+});
+
+test("external GL missing next to external detail is classified once as unverifiable",()=>{
+ const {p,m}=sc(["account,AR,a","partner,P,v1"],[],["AR,P,0,0,30,0,30,0"]);
+ const sub:InternalSub[]=[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,30,0)}];
+ const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:p.sub,mapping:m});
+ assert.deepEqual(r.unverifiable.map(u=>[u.accountId,u.code]),[["a","GL_NOT_PROVIDED"]]);
+ assert.deepEqual([r.differenceCount,r.unverifiableCount,r.rows.length],[0,1,1].map((x,i)=>i===2?0:x));
+ const none=sc(["account,AR,a"],[],[]);
+ const r2=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub:[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,30,0)}],externalGl:none.p.gl,externalSub:[],mapping:none.m});
+ assert.deepEqual(r2.unverifiable.map(u=>u.code).sort(),["DETAIL_NOT_PROVIDED","GL_NOT_PROVIDED"]);assert.equal(r2.differenceCount,0);
+});
+test("internal unassigned lines make the affected vendor pair unverifiable; independent differences keep their origin",()=>{
+ // internal GL 30 = unassigned 30; external GL 30 and external vendor P 30: nothing proves P is wrong.
+ const {p,m}=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,30,0,30,0"]);
+ const sub:InternalSub[]=[{accountId:"a",vendorId:null,vendorCode:null,vendorName:null,figures:fig(0,30,0)}];
+ const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:p.sub,mapping:m});
+ assert.deepEqual(r.rows,[]);assert.equal(r.differenceCount,0);
+ assert.deepEqual(r.unverifiable.map(u=>[u.code,u.vendorId]).sort(),[["INTERNAL_PARTNER_UNASSIGNED",null],["INTERNAL_PARTNER_UNASSIGNED","v1"]]);
+ assert.equal(r.unverifiable.some(u=>u.code==="GL_NOT_PROVIDED"),false);
+ // no allocation: the unassigned line is never copied onto the vendor row
+ assert.equal(r.matchedCount,1);
+ // a separately provable GL difference stays a difference with its external origin
+ const bad=sc(["account,AR,a","partner,P,v1"],["AR,0,0,31,0,31,0"],["AR,P,0,0,30,0,30,0"]);
+ const r2=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:bad.p.gl,externalSub:bad.p.sub,mapping:bad.m});
+ assert.deepEqual(r2.rows.filter(x=>x.scope==="gl").map(x=>x.codes.includes("PERIOD_DEBIT_MISMATCH")),[true]);
+ assert.ok(r2.consistency.some(c=>c.side==="external"&&c.code==="GL_SUB_MISMATCH"));
+ // a vendor pair outside any unassigned account is still compared normally
+ const plain=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,29,0,29,0"]);
+ const r3=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub:[{accountId:"a",vendorId:"v1",vendorCode:"P",vendorName:"p",figures:fig(0,30,0)}],externalGl:plain.p.gl,externalSub:plain.p.sub,mapping:plain.m});
+ assert.ok(r3.rows.some(x=>x.scope==="partner"&&x.codes.includes("PERIOD_DEBIT_MISMATCH")));
+});
+test("SQL groups are limited to comparison-relevant groups, ordered, and the sentinel is never silently dropped",async()=>{
+ const g=fakeTx();await reconPreviewInSnapshot(g.tx as never,actor,input(),now);
+ const agg=g.calls.filter(c=>!c.sql.includes("OpeningBalanceSet"));
+ assert.equal(agg.length,2);
+ for(const c of agg){assert.match(c.sql,/HAVING/);assert.match(c.sql,/<>/);assert.match(c.sql,/ORDER BY/);assert.match(c.sql,/LIMIT/);}
+ // exactly cap rows pass, cap+1 rows (the sentinel) fail the whole request, in either aggregate
+ const edge=fakeTx({gl:Array.from({length:5000},(_,i)=>glRow(i))});
+ await reconPreviewInSnapshot(edge.tx as never,actor,input(),now);
+ assert.equal(await run(()=>reconPreviewInSnapshot(fakeTx({gl:Array.from({length:5001},(_,i)=>glRow(i))}).tx as never,actor,input(),now)),"TOO_MANY_ACCOUNTS:400");
+});
+test("the product wrapper keeps the read-only RepeatableRead snapshot and the S1 hook is test-only",()=>{
+ const srv=readFileSync("lib/accounting-recon-preview-server.ts","utf8"),ledger=readFileSync("lib/accounting-ledger-read.ts","utf8"),route=readFileSync("app/api/accounting/recon-preview/route.ts","utf8");
+ assert.match(srv,/withLedgerSnapshot\(actor/);assert.match(ledger,/SET TRANSACTION READ ONLY/);assert.match(ledger,/RepeatableRead/);
+ assert.doesNotMatch(route,/hooks|afterGl/);
+});
+test("UI invalidates earlier requests on change and resubmit and guards every state update",()=>{
+ const ui=readFileSync("app/accounting/recon/page.tsx","utf8");
+ assert.match(ui,/generation\.current\+\+/);assert.match(ui,/controller\.current\?\.abort\(\)/);assert.match(ui,/signal:abort\.signal/);
+ assert.match(ui,/const clear=\(\)=>\{invalidate\(\);setResult\(null\);setBusy\(false\);\}/);
+ // every setState inside submit sits behind a current() check, including after fetch, after json(), in catch and in finally
+ const body=ui.slice(ui.indexOf("async function submit"),ui.indexOf("const reason"));
+ assert.match(body,/const r=await fetch[^\n]*\n?[^\n]*if\(!current\(\)\)return;/);
+ assert.match(body,/const body=await r\.json\(\);if\(!current\(\)\)return;/);
+ assert.match(body,/catch\{if\(current\(\)\)setResult/);assert.match(body,/finally\{if\(current\(\)\)\{setBusy\(false\)/);
+ const sets=[...body.matchAll(/set(?:Result|Busy)\(/g)].length;
+ assert.equal(sets,5);
 });

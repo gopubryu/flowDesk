@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import {useState,type FormEvent} from "react";
+import {useRef,useState,type FormEvent} from "react";
 import {Card,CardContent} from "@/components/ui/card";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
@@ -15,11 +15,21 @@ const unverLabel:Record<string,string>={DETAIL_NOT_PROVIDED:"외부 상세 미�
 const fig=(f:Fig)=>f?[f.openingNet,f.periodDebit,f.periodCredit,f.closingNet].join(" / "):"-";
 export default function ReconPreviewPage(){
  const [result,setResult]=useState<Result|null>(null),[busy,setBusy]=useState(false);
- const clear=()=>setResult(null);
+ // Request generation: any input change or new submit invalidates every earlier request, so a late success, error or JSON body can never touch the screen.
+ const generation=useRef(0),controller=useRef<AbortController|null>(null);
+ const invalidate=()=>{generation.current++;controller.current?.abort();controller.current=null;};
+ const clear=()=>{invalidate();setResult(null);setBusy(false);};
  async function submit(e:FormEvent<HTMLFormElement>){
-  e.preventDefault();const form=new FormData(e.currentTarget);setBusy(true);setResult(null);
-  try{const ws=await activeWorkspaceId();const r=await fetch(`/api/accounting/recon-preview?workspaceId=${encodeURIComponent(ws)}`,{method:"POST",body:form,cache:"no-store"});setResult({...(await r.json()),status:r.status});}
-  catch{setResult({status:0,error:"월별 비교를 완료하지 못했습니다."});}finally{setBusy(false);}
+  e.preventDefault();const form=new FormData(e.currentTarget);invalidate();
+  const mine=generation.current,abort=new AbortController(),current=()=>generation.current===mine;
+  controller.current=abort;setBusy(true);setResult(null);
+  try{
+   const ws=await activeWorkspaceId();if(!current())return;
+   const r=await fetch(`/api/accounting/recon-preview?workspaceId=${encodeURIComponent(ws)}`,{method:"POST",body:form,cache:"no-store",signal:abort.signal});if(!current())return;
+   const body=await r.json();if(!current())return;
+   setResult({...body,status:r.status});
+  }catch{if(current())setResult({status:0,error:"월별 비교를 완료하지 못했습니다."});}
+  finally{if(current()){setBusy(false);controller.current=null;}}
  }
  const reason=result?.status===403?"활성 ADMIN 또는 OPERATOR 권한이 필요합니다.":result?.errors?.some(x=>x.code==="NOT_ELIGIBLE")?"기초잔액 잠금이 끝난 이관 사업장만 사용할 수 있습니다. 회계 시작 준비에서 이관·잠금 상태를 확인하세요.":null;
  return <div className="space-y-4"><h1 className="text-2xl font-bold">월별 대사 미리보기</h1>
@@ -30,12 +40,12 @@ export default function ReconPreviewPage(){
    {(Object.keys(names) as (keyof typeof names)[]).map(k=><label className="block" key={k}>{names[k]} ({k}.csv)<Input type="file" name={k} accept=".csv" aria-label={names[k]} required onChange={clear}/><span className="text-xs">헤더: {reconHeaders[k].join(",")}</span></label>)}
    <Button type="submit" disabled={busy}>{busy?"비교 중…":"비교"}</Button></form></CardContent></Card>
   {result?.error&&<p role="alert" className="text-destructive">{result.error}{reason&&<span className="block">{reason}</span>}{result.errors?.map((x,i)=><span key={i} className="block">{x.file}{x.row?` ${x.row}행`:""}: {x.message}</span>)}</p>}
-  {result?.rows&&<Card><CardContent className="space-y-2 p-4"><p data-testid="recon-target-month">대상 월: {result.yearMonth}</p>
+  {result?.rows&&<Card><CardContent className="space-y-2 p-4"><div data-testid="recon-result" className="space-y-2"><p data-testid="recon-target-month">대상 월: {result.yearMonth}</p>
    <p data-testid="recon-counts">일치 {result.matchedCount}건 · 차이 {result.differenceCount}건 · 검증불가 {result.unverifiableCount}건 · 세무 검토 {result.taxReviewStatus==="not_reviewed"?"미검토":"-"} · 기초 검증 {result.openingCompleteness==="not_verified"?"미확인":"-"}</p>
    <p className="text-xs text-muted-foreground">검증불가는 금액 불일치가 아니라 비교에 필요한 자료가 없거나 내부 거래처가 지정되지 않은 항목입니다. 일치 건수는 완전성을 뜻하지 않습니다.</p>
    <table className="w-full text-sm"><thead><tr><th>구분</th><th>계정</th><th>거래처</th><th>사유</th><th>FlowDesk 기초/차변/대변/기말</th><th>외부</th></tr></thead><tbody>
    {result.rows.map((x,i)=><tr key={i}><td>{x.scope==="gl"?"GL":"거래처 필수 계정 상세"}</td><td>{x.accountCode} {x.accountName}</td><td>{x.vendorCode??"-"}</td><td>{x.codes.join(", ")}</td><td>{fig(x.internal)}</td><td>{fig(x.external)}</td></tr>)}</tbody></table>
    {result.consistency?.map((c,i)=><p key={i}>{c.accountCode} ({c.side==="internal"?"FlowDesk":"외부"}): GL과 상세 합계 불일치</p>)}
-   {result.unverifiable&&result.unverifiable.length>0&&<div data-testid="recon-unverifiable"><h2 className="font-semibold">검증불가</h2>{result.unverifiable.map((u,i)=><p key={i}>{u.accountCode} {u.accountName}{u.vendorCode?` / ${u.vendorCode}`:""}: {unverLabel[u.code]??u.code}</p>)}</div>}</CardContent></Card>}
+   {result.unverifiable&&result.unverifiable.length>0&&<div data-testid="recon-unverifiable"><h2 className="font-semibold">검증불가</h2>{result.unverifiable.map((u,i)=><p key={i}>{u.accountCode} {u.accountName}{u.vendorCode?` / ${u.vendorCode}`:""}: {unverLabel[u.code]??u.code}</p>)}</div>}</div></CardContent></Card>}
  </div>;
 }

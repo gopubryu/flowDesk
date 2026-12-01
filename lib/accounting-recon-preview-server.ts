@@ -1,7 +1,7 @@
 import {withLedgerSnapshot} from "./accounting-ledger-read";
 import {ForbiddenError} from "./workspace-auth";
 import {RECON_FILE_LIMIT,ReconError,reconFiles,type ReconFile} from "./accounting-recon-preview";
-import {reconPreviewInSnapshot} from "./accounting-recon-preview-snapshot";
+import {reconPreviewInSnapshot,type ReconHooks} from "./accounting-recon-preview-snapshot";
 export {reconPreviewInSnapshot};
 import type {AccountingActor} from "./accounting-server";
 
@@ -25,10 +25,11 @@ export async function readReconUpload(req:Request){
  return {yearMonth,files};
 }
 
-export function previewRecon(actor:AccountingActor,input:Awaited<ReturnType<typeof readReconUpload>>,now=new Date()){
+// hooks is a test seam for the real-wrapper isolation regression; the route never passes it.
+export function previewRecon(actor:AccountingActor,input:Awaited<ReturnType<typeof readReconUpload>>,now=new Date(),hooks:ReconHooks={}){
  return withLedgerSnapshot(actor,async tx=>{
   const m=await tx.workspaceMember.findUnique({where:{workspaceId_userId:actor},select:{role:true,isActive:true}});
   if(!m?.isActive||(m.role!=="ADMIN"&&m.role!=="OPERATOR"))throw new ForbiddenError();
-  return reconPreviewInSnapshot(tx,actor,input,now);
+  return reconPreviewInSnapshot(tx,actor,input,now,hooks);
  });
 }

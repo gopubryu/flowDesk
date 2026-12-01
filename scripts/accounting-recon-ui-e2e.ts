@@ -46,7 +46,11 @@ async function main(){
   await fill("2025-01",files(GL,SUB));assert.equal((await submit()).status(),200);
   await expect(page.getByTestId("recon-target-month")).toHaveText("대상 월: 2025-01");
   await expect(page.getByTestId("recon-counts")).toContainText("차이 0건 · 검증불가 0건");await expect(page.getByTestId("recon-counts")).toContainText("세무 검토 미검토");
-  await expect(page.getByText(/대사 완료|세무 인증됨|검증 완료/)).toHaveCount(0);
+  // The standing disclaimer is allowed; only a result badge or action claiming completion/certification is forbidden.
+  const resultBox=page.getByTestId("recon-result");
+  await expect(resultBox.getByRole("status")).toHaveCount(0);await expect(resultBox.getByRole("button")).toHaveCount(0);await expect(resultBox.getByRole("link")).toHaveCount(0);
+  await expect(resultBox.getByText(/^(대사 완료|세무 인증됨|검증 완료|전체 일치)$/)).toHaveCount(0);
+  await expect(page.getByText("대사 완료·세무 인증이 아닙니다",{exact:false})).toBeVisible();
 
   // Editing the month or any file clears the previous result.
   await page.getByLabel("대사 월").fill("2025-02");await expect(page.getByTestId("recon-target-month")).toHaveCount(0);
@@ -57,6 +61,37 @@ async function main(){
   // Missing external detail is unverifiable, not an amount difference.
   await fill("2025-01",files(GL,[]));assert.equal((await submit()).status(),200);
   await expect(page.getByTestId("recon-counts")).toContainText("차이 0건 · 검증불가 1건");await expect(page.getByTestId("recon-unverifiable")).toContainText("외부 상세 미제공");
+
+  // Late responses never restore a superseded result: success after a month change, error after a file change, and an older request finishing after a resubmit.
+  const settle=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  const holdFirst=async(synthetic?:{status:number;body:unknown})=>{
+   const gate=Promise.withResolvers<void>(),seen=Promise.withResolvers<void>();let held=false;
+   await page.route(url=>url.pathname==="/api/accounting/recon-preview",async route=>{
+    if(route.request().method()!=="POST"||held){await route.continue();return;}
+    held=true;seen.resolve();
+    const real=synthetic?null:await route.fetch();await gate.promise;
+    try{if(synthetic)await route.fulfill({status:synthetic.status,json:synthetic.body});else await route.fulfill({response:real!});}catch{/* the superseded request was already cancelled by the page */}
+   });
+   return {release:()=>gate.resolve(),seen:seen.promise};
+  };
+  const submitNoWait=()=>page.getByRole("button",{name:"비교",exact:true}).click();
+  {
+   const hold=await holdFirst();await fill("2025-01",files(GL,SUB));await submitNoWait();await hold.seen;
+   await page.getByLabel("대사 월").fill("2025-02");hold.release();await settle();
+   await expect(page.getByTestId("recon-target-month")).toHaveCount(0);await expect(page.getByRole("alert")).toHaveCount(0);await page.unroute(()=>true);
+  }
+  {
+   const hold=await holdFirst({status:500,body:{error:"합성 지연 실패"}});await fill("2025-01",files(GL,SUB));await submitNoWait();await hold.seen;
+   await page.locator("input[name=recon_gl]").setInputFiles(csv("recon_gl",GL));hold.release();await settle();
+   await expect(page.getByRole("alert")).toHaveCount(0);await expect(page.getByTestId("recon-target-month")).toHaveCount(0);await page.unroute(()=>true);
+  }
+  {
+   const hold=await holdFirst();await fill("2025-01",files(GL,SUB));await submitNoWait();await hold.seen;
+   await page.locator("input[name=recon_gl]").setInputFiles(csv("recon_gl",["B,0,0,100,0,100,0","A,0,0,50,0,50,0","O,0,0,0,149,0,149"]));
+   assert.equal((await submit()).status(),200);await expect(page.getByTestId("recon-counts")).toContainText("차이 1건");
+   hold.release();await settle();
+   await expect(page.getByTestId("recon-counts")).toContainText("차이 1건");await expect(page.getByTestId("recon-counts")).not.toContainText("차이 0건");await page.unroute(()=>true);
+  }
 
   // Invalid input shows a reason and no stale result.
   await fill("2025-01",files(["B,,0,0,0,0,0"],SUB));assert.equal((await submit()).status(),400);

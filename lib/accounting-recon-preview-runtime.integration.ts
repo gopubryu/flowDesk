@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {withWorkspaceFixture,integrationRequest,integrationSession,type WorkspaceFixture,type IntegrationUser} from "./integration-fixture";
 import {assertSafeIntegrationDatabase} from "./test-db-safety";
-import {cleanOpening,ledgerEvidence,openingState} from "./accounting-opening-test-fixtures";
+import {cleanOpening,ledgerEvidence,openingState,seedOpening} from "./accounting-opening-test-fixtures";
 import {reconHeaders} from "./accounting-recon-preview";
-import {reconPreviewInSnapshot} from "./accounting-recon-preview-snapshot";
+import {previewRecon} from "./accounting-recon-preview-server";
 
 // Written for the isolated GitHub Actions PostgreSQL service only. Not executed locally.
 const enabled=!!process.env.TEST_DATABASE_URL;
@@ -61,10 +61,10 @@ test("recon preview compares exact opening/turnover/closing from posted lines wi
  for(const user of [f.admin,f.operator]){
   c.as(user);
   const jan=await json(await c.send(c.form("2025-01",s.map,JAN_GL,JAN_SUB)),200);
-  assert.deepEqual([jan.rows,jan.consistency,jan.matchedCount,jan.unresolvedCount,jan.persisted,jan.truncated],[[],[],4,0,false,false]);
+  assert.deepEqual([jan.rows,jan.consistency,jan.unverifiable,jan.matchedCount,jan.differenceCount,jan.unverifiableCount,jan.persisted,jan.truncated],[[],[],[],4,0,0,false,false]);assert.equal("unresolvedCount" in jan,false);
   assert.equal(jan.taxReviewStatus,"not_reviewed");assert.equal(jan.openingCompleteness,"not_verified");assert.equal(jan.reconciliationComplete,false);assert.equal("taxReviewCount" in jan,false);
   const feb=await json(await c.send(c.form("2025-02",s.map,FEB_GL,FEB_SUB)),200);
-  assert.deepEqual([feb.rows,feb.consistency,feb.matchedCount],[[],[],4]);
+  assert.deepEqual([feb.rows,feb.consistency,feb.unverifiable,feb.matchedCount],[[],[],[],4]);
  }
  // opening is in January turnover only, then in February opening only (never both)
  const dup=await json(await c.send(c.form("2025-02",s.map,["B,0,0,120,0,120,0","A,0,0,50,0,50,0","O,0,0,0,170,0,170"],["A,P,0,0,50,0,50,0"])),200);
@@ -74,7 +74,8 @@ test("recon preview compares exact opening/turnover/closing from posted lines wi
  assert.deepEqual(turn.rows.map((x:{accountCode:string;codes:string[]})=>[x.accountCode,x.codes]),[["RBANK",["PERIOD_DEBIT_MISMATCH","PERIOD_CREDIT_MISMATCH","TURNOVER_MISMATCH"]]]);
  // February AR has zero turnover but a nonzero balance: a missing external row is still found
  const miss=await json(await c.send(c.form("2025-02",s.map,FEB_GL.filter(x=>!x.startsWith("A,")),FEB_SUB)),200);
- assert.ok(miss.rows.some((x:{scope:string;accountCode:string;codes:string[]})=>x.scope==="gl"&&x.accountCode==="RAR"&&x.codes.includes("MISSING_EXTERNAL")));
+ assert.equal(miss.rows.some((x:{accountCode:string})=>x.accountCode==="RAR"),false);
+ assert.deepEqual(miss.unverifiable.filter((u:{accountCode:string})=>u.accountCode==="RAR").map((u:{code:string})=>u.code),["GL_NOT_PROVIDED"]);assert.equal(miss.differenceCount,0);
  // external equation failure
  const eq=await json(await c.send(c.form("2025-01",s.map,["B,0,0,100,0,99,0",...JAN_GL.slice(1)],JAN_SUB)),200);
  assert.ok(eq.rows[0].codes.includes("EXTERNAL_EQUATION"));
@@ -95,7 +96,9 @@ test("recon preview denies unauthorized, unmapped, foreign and ineligible reques
  c.as(f.admin);
  await json(await c.send(good(),f.workspaceB.id),403);
  await json(await c.send(good(),c.workspaceId,"&yearMonth=2025-01"),400);
+ await bothWorkspaces(c,f);
  const foreign=await c.prisma.glAccount.create({data:{workspaceId:f.workspaceB.id,code:"RFOREIGN",name:"타 사업공간",class:"asset",normalBalance:"debit"}});
+ const lockedBefore=await wsState(c,[f.workspaceA.id,f.workspaceB.id]);
  await err(await c.send(c.form("2025-01",[...s.map.slice(1),`account,B,${foreign.id}`],JAN_GL,JAN_SUB)),400,"UNKNOWN_ACCOUNT");
  await err(await c.send(c.form("2025-01",s.map,["Z,0,0,0,0,0,0",...JAN_GL],JAN_SUB)),400,"UNMAPPED_ACCOUNT_KEY");
  await err(await c.send(c.form("2025-01",[...s.map,`account,B2,${s.bank.id}`],JAN_GL,JAN_SUB)),400,"ALIAS_DUPLICATE_TARGET");
@@ -103,44 +106,47 @@ test("recon preview denies unauthorized, unmapped, foreign and ineligible reques
  await err(await c.send(c.form("2025-01",s.map,[...JAN_GL,"B,0,0,0,0,0,0"],JAN_SUB)),400,"DUP_ROW");
  await err(await c.send(c.form("2025-01",s.map,["B,,0,0,0,0,0",...JAN_GL.slice(1)],JAN_SUB)),400,"INVALID_AMOUNT");
  await err(await c.send(c.form("2099-01",s.map,JAN_GL,JAN_SUB)),400,"MONTH_OUT_OF_RANGE");
- const after=await openingState(c.prisma as never,c.workspaceId);
- assert.deepEqual(after.entries,before.entries);assert.deepEqual(after.audit,before.audit);assert.deepEqual(after.accounts,before.accounts);
+ assert.deepEqual(await wsState(c,[f.workspaceA.id,f.workspaceB.id]),lockedBefore);
 }));
 
 // ---- QA correction scenarios (isolated PostgreSQL in GitHub Actions only; never run locally) ----
+// Meaningful data in BOTH workspaces: B gets onboarding, accounts, vendors, posted+draft entries, a draft and (via its own set-less state) must stay untouched; A gets a draft row.
+async function bothWorkspaces(c:Awaited<ReturnType<typeof setup>>,f:WorkspaceFixture){
+ await seedOpening(c.prisma as never,f.workspaceB.id);
+ const d="b".repeat(64);
+ for(const id of [c.workspaceId,f.workspaceB.id])await c.prisma.$executeRaw`INSERT INTO "OpeningCsvDraft" ("workspaceId","revision","asOfDate","entryDate","payload","payloadDigest","snapshotDigest","sourceDigest","lineCount","debitTotal","creditTotal","createdBy","updatedBy","updatedAt") VALUES (${id},1,'2024-12-31'::date,'2025-01-01'::date,'[]'::jsonb,${d},${d},${d},2,10,10,'fixture','fixture',now())`;
+}
 async function wsState(c:Awaited<ReturnType<typeof setup>>,ids:string[]){
  const {prisma}=c,out:Record<string,unknown>={};
  for(const id of ids)out[id]={
   state:await openingState(prisma as never,id),
   sets:await prisma.$queryRaw`SELECT to_jsonb(s) AS j FROM "OpeningBalanceSet" s WHERE s."workspaceId"=${id} ORDER BY s.id`,
-  drafts:await prisma.$queryRaw`SELECT to_jsonb(d) AS j FROM "OpeningCsvDraft" d WHERE d."workspaceId"=${id} ORDER BY d.id`,
+  drafts:await prisma.$queryRaw`SELECT to_jsonb(d) AS j FROM "OpeningCsvDraft" d WHERE d."workspaceId"=${id} ORDER BY d."workspaceId"`,
  };
  return out;
 }
-test("recon preview reads one RepeatableRead snapshot: a commit between the GL and detail queries is invisible, a new snapshot sees it",{skip:!enabled},()=>scenario(async(c,f)=>{
- const {Prisma}=await import("@prisma/client"),s=await seed(c,"locked");c.as(f.admin);
- const files=(gl:string[],sub:string[])=>{const enc=(n:keyof typeof reconHeaders,rows:string[])=>new TextEncoder().encode([reconHeaders[n].join(","),...rows].join("\n"));return {yearMonth:"2025-01",files:{recon_map:enc("recon_map",s.map),recon_gl:enc("recon_gl",gl),recon_ar_ap:enc("recon_ar_ap",sub)}};};
- const now=new Date("2030-01-01T00:00:00Z");let committed=false;
- const result=await c.prisma.$transaction(async tx=>{
-  await tx.$executeRaw`SET TRANSACTION READ ONLY`;
-  const wrapped=new Proxy(tx,{get(t,prop){
-   if(prop!=="$queryRaw")return Reflect.get(t,prop);
-   return async(...a:unknown[])=>{
-    const out=await (t.$queryRaw as (...x:unknown[])=>Promise<unknown>)(...a);
-    const sql=(a[0] as {sql?:string})?.sql??"";
-    if(!committed&&!sql.includes("OpeningBalanceSet")&&!sql.includes('LEFT JOIN "Vendor"')){
-     committed=true; // a separate connection commits a posted partner line right after the GL aggregate
-     await c.prisma.journalEntry.create({data:{workspaceId:c.workspaceId,status:"posted",source:"manual",entryDate:new Date("2025-01-20"),processedAt:new Date(),lines:{create:[{accountId:s.ar.id,vendorId:s.p.id,debit:"7",credit:"0",position:0},{accountId:s.owner.id,debit:"0",credit:"7",position:1}]}}});
-    }
-    return out;
-   };
-  }});
-  return reconPreviewInSnapshot(wrapped as never,{workspaceId:c.workspaceId,userId:f.admin.id},files(JAN_GL,JAN_SUB),now);
- },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
- assert.equal(committed,true);
- assert.deepEqual([result.differenceCount,result.unverifiableCount,result.consistency.length],[0,0,0],"the interleaved commit must not be visible inside the snapshot");
+test("recon preview reads one RepeatableRead snapshot through the product wrapper: a commit between the two aggregate reads is invisible, a new snapshot sees exactly it",{skip:!enabled},()=>scenario(async(c,f)=>{
+ const s=await seed(c,"locked");c.as(f.admin);await bothWorkspaces(c,f);
+ const enc=(n:keyof typeof reconHeaders,rows:string[])=>new TextEncoder().encode([reconHeaders[n].join(","),...rows].join("\n"));
+ const input={yearMonth:"2025-01",files:{recon_map:enc("recon_map",s.map),recon_gl:enc("recon_gl",JAN_GL),recon_ar_ap:enc("recon_ar_ap",JAN_SUB)}};
+ const ids=[f.workspaceA.id,f.workspaceB.id],before=await wsState(c,ids);
+ const seen:{ro:unknown;iso:unknown}={ro:null,iso:null};let committed=false;
+ // previewRecon is the real product wrapper (withLedgerSnapshot + member check). The hook only runs a separate-connection commit and reads session settings.
+ const inside=await previewRecon({workspaceId:c.workspaceId,userId:f.admin.id},input,new Date("2030-01-01T00:00:00Z"),{afterGl:async tx=>{
+  const [ro]=await tx.$queryRaw<{v:string}[]>`SELECT current_setting('transaction_read_only') AS v`,[iso]=await tx.$queryRaw<{v:string}[]>`SELECT current_setting('transaction_isolation') AS v`;
+  seen.ro=ro.v;seen.iso=iso.v;
+  await c.prisma.journalEntry.create({data:{workspaceId:c.workspaceId,status:"posted",source:"manual",entryDate:new Date("2025-01-20"),processedAt:new Date(),lines:{create:[{accountId:s.ar.id,vendorId:s.p.id,debit:"7",credit:"0",position:0},{accountId:s.owner.id,debit:"0",credit:"7",position:1}]}}});
+  committed=true;
+ }});
+ assert.equal(committed,true);assert.deepEqual(seen,{ro:"on",iso:"repeatable read"});
+ assert.deepEqual([inside.rows,inside.consistency,inside.unverifiable,inside.differenceCount,inside.unverifiableCount],[[],[],[],0,0],"the interleaved commit must not be visible inside the snapshot");
  const after=await json(await c.send(c.form("2025-01",s.map,JAN_GL,JAN_SUB)),200);
- assert.ok(after.differenceCount>0,"a new snapshot sees the committed line");
+ // exactly the committed 7: AR debit 57 vs 50, owner credit 157 vs 150 and the AR/vendor detail row
+ assert.deepEqual(after.rows.map((x:{scope:string;accountCode:string;codes:string[]})=>[x.scope,x.accountCode,x.codes]),[
+  ["gl","RAR",["PERIOD_DEBIT_MISMATCH","CLOSING_MISMATCH"]],["gl","ROWNER",["PERIOD_CREDIT_MISMATCH","CLOSING_MISMATCH"]],["partner","RAR",["PERIOD_DEBIT_MISMATCH","CLOSING_MISMATCH"]]]);
+ assert.deepEqual([after.differenceCount,after.unverifiableCount],[3,0]);
+ const rar=after.rows.find((x:{scope:string;accountCode:string})=>x.scope==="gl"&&x.accountCode==="RAR");assert.deepEqual([rar.internal.periodDebit,rar.external.periodDebit],["57","50"]);
+ const mine=await wsState(c,[f.workspaceB.id]);assert.deepEqual(mine[f.workspaceB.id],before[f.workspaceB.id],"the other workspace is untouched");
 }));
 test("recon preview month boundaries, mid-month books start, zero closing and no write in either workspace",{skip:!enabled},()=>scenario(async(c,f)=>{
  const {prisma,workspaceId}=c;
@@ -157,6 +163,7 @@ test("recon preview month boundaries, mid-month books start, zero closing and no
  const map=[`account,B,${bank.id}`,`account,O,${owner.id}`,`account,T,${tmp.id}`];
  const JAN=["B,0,0,120,0,120,0","O,0,0,0,125,0,125","T,0,0,5,0,5,0"],FEB=["B,120,0,0,0,120,0","O,0,125,5,0,0,120","T,5,0,0,5,0,0"];
  c.as(f.admin);
+ await bothWorkspaces(c,f);
  const ids=[f.workspaceA.id,f.workspaceB.id],before=await wsState(c,ids),ledger=await c.ledger();
  const jan=await json(await c.send(c.form("2025-01",map,JAN,[])),200);
  assert.deepEqual([jan.rows,jan.differenceCount,jan.unverifiableCount,jan.matchedCount],[[],0,0,3]);
@@ -164,29 +171,70 @@ test("recon preview month boundaries, mid-month books start, zero closing and no
  assert.deepEqual([feb.rows,feb.differenceCount,feb.matchedCount],[[],0,3]);
  // closing is 0 for MTMP in February yet it moved: omitting its external row is detected, a true external zero is not "missing"
  const miss=await json(await c.send(c.form("2025-02",map,FEB.filter(x=>!x.startsWith("T,")),[])),200);
- assert.deepEqual(miss.rows.map((x:{accountCode:string;codes:string[]})=>[x.accountCode,x.codes]),[["MTMP",["MISSING_EXTERNAL"]]]);
+ assert.deepEqual([miss.rows,miss.differenceCount],[[],0]);assert.deepEqual(miss.unverifiable.map((u:{accountCode:string;code:string})=>[u.accountCode,u.code]),[["MTMP","GL_NOT_PROVIDED"]]);
  const zero=await json(await c.send(c.form("2025-02",map,[...FEB.filter(x=>!x.startsWith("T,")),"T,0,0,0,0,0,0"],[])),200);
  assert.ok(zero.rows.some((x:{accountCode:string;codes:string[]})=>x.accountCode==="MTMP"&&x.codes.includes("OPENING_MISMATCH")));
  // a month ending before books start, and ineligibility ahead of month validation
  await json(await c.send(c.form("2024-12",map,JAN,[])),400);
  assert.deepEqual(await wsState(c,ids),before);assert.deepEqual(await c.ledger(),ledger);
- await c.prisma.$executeRaw`UPDATE "OpeningBalanceSet" SET status='tentative' WHERE "workspaceId"=${workspaceId}`;
+ // CHECK-valid unlock: a non-locked set must have every lock metadata column NULL.
+ await c.prisma.$executeRaw`UPDATE "OpeningBalanceSet" SET status='tentative',"lockedAt"=NULL,"lockedBy"=NULL,"lockReason"=NULL,"lockEvidenceRef"=NULL,"lockPayloadDigest"=NULL,"lockRequestDigest"=NULL WHERE "workspaceId"=${workspaceId}`;
  const bad=await json(await c.send(c.form("not-a-month",map,JAN,[])),409);assert.equal(bad.errors[0].code,"NOT_ELIGIBLE");
 }));
 test("recon preview rejects more than 5000 unique comparison keys as a whole and accepts exactly 5000",{skip:!enabled},()=>scenario(async(c,f)=>{
  const {prisma,workspaceId}=c,s=await seed(c,"locked");c.as(f.admin);
- // seed gives 3 active GL accounts + 1 detail key; add accounts until exactly 5000 unique keys.
+ // seed gives 3 active GL accounts + 1 detail key; the added accounts make exactly 5000 unique comparison keys, then 5001.
  const extra=async(from:number,to:number)=>{
   const accounts=Array.from({length:to-from},(_,i)=>({workspaceId,code:`CAP${from+i}`,name:`cap${from+i}`,class:"asset" as const,normalBalance:"debit" as const}));
   await prisma.glAccount.createMany({data:accounts});
   const created=await prisma.glAccount.findMany({where:{workspaceId,code:{in:accounts.map(a=>a.code)}},select:{id:true}});
   for(let i=0;i<created.length;i+=500){const chunk=created.slice(i,i+500);
-   await prisma.journalEntry.create({data:{workspaceId,status:"posted",source:"manual",entryDate:new Date("2025-01-10"),processedAt:new Date(),lines:{create:chunk.map((a,position)=>({accountId:a.id,debit:"1",credit:"0",position}))}}});}
+   await prisma.journalEntry.create({data:{workspaceId,status:"posted",source:"manual",entryDate:new Date("2025-01-10"),processedAt:new Date(),lines:{create:[...chunk.map((a,position)=>({accountId:a.id,debit:"1",credit:"0",position})),{accountId:s.owner.id,debit:"0",credit:String(chunk.length),position:chunk.length}]}}});}
  };
  await extra(0,4996);
  const ok=await json(await c.send(c.form("2025-01",s.map,JAN_GL,JAN_SUB)),200);
- assert.equal(ok.truncated,false);assert.equal(ok.rows.length,4996);
+ assert.equal(ok.truncated,false);assert.deepEqual([ok.unverifiableCount,ok.rows.length],[4996,1]);// 4996 external-less accounts, plus the owner credit mismatch
  await extra(4996,4997);
  const over=await c.send(c.form("2025-01",s.map,JAN_GL,JAN_SUB));
  const body=await json(over,400);assert.equal(body.errors[0].code,"TOO_MANY_ACCOUNTS");assert.equal("rows" in body,false);
+}));
+test("recon preview does not count groups that netted out before the month and accepts them without truncation",{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,s=await seed(c,"locked");c.as(f.admin);
+ // 5001 accounts whose January debit and credit cancel exactly: no opening net and no February turnover, so no comparison key.
+ const total=5001,accounts=Array.from({length:total},(_,i)=>({workspaceId,code:`NET${i}`,name:`net${i}`,class:"asset" as const,normalBalance:"debit" as const}));
+ await prisma.glAccount.createMany({data:accounts});
+ const created=await prisma.glAccount.findMany({where:{workspaceId,code:{startsWith:"NET"}},select:{id:true}});
+ for(let i=0;i<created.length;i+=250){const chunk=created.slice(i,i+250);
+  await prisma.journalEntry.create({data:{workspaceId,status:"posted",source:"manual",entryDate:new Date("2025-01-15"),processedAt:new Date(),lines:{create:chunk.flatMap((a,k)=>[{accountId:a.id,debit:"1",credit:"0",position:2*k},{accountId:a.id,debit:"0",credit:"1",position:2*k+1}])}}});}
+ const ok=await json(await c.send(c.form("2025-02",s.map,FEB_GL,FEB_SUB)),200);
+ assert.deepEqual([ok.rows,ok.consistency,ok.unverifiable,ok.differenceCount,ok.unverifiableCount,ok.matchedCount,ok.truncated],[[],[],[],0,0,4,false]);
+}));
+test("recon preview requires a locked set linked to a posted opening entry dated on the books start, for every role and an inactive member",{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,s=await seed(c,"locked");await bothWorkspaces(c,f);
+ const ids=[f.workspaceA.id,f.workspaceB.id],good=()=>c.form("2025-01",s.map,JAN_GL,JAN_SUB);
+ const entry=(date:string,source:string,status:"posted"|"draft")=>prisma.journalEntry.create({data:{workspaceId,status,source,entryDate:new Date(date),processedAt:status==="posted"?new Date():null,lines:{create:[{accountId:s.bank.id,debit:"10",credit:"0",position:0},{accountId:s.owner.id,debit:"0",credit:"10",position:1}]}}});
+ const relink=async(entryId:string,asOf:string)=>{await prisma.$executeRaw`DELETE FROM "OpeningCsvDraft" WHERE "workspaceId"=${workspaceId}`;await prisma.$executeRaw`DELETE FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId}`;await lockSet(prisma,workspaceId,entryId,"locked","a".repeat(64),asOf);};
+ const baseline=await wsState(c,[f.workspaceB.id]);
+ const extras=[await entry("2025-01-01","manual","posted"),await entry("2025-01-02","opening","posted"),await entry("2025-01-01","opening","draft"),await entry("2025-01-01","opening","posted")];
+ for(const user of [f.admin,f.operator]){
+  c.as(user);
+  for(const [label,e,asOf] of [["source not opening",extras[0],"2024-12-31"],["entry date after books start",extras[1],"2024-12-31"],["entry not posted",extras[2],"2024-12-31"],["asOf is not the day before books start",extras[3],"2024-12-30"]] as const){
+   await relink(e.id,asOf);
+   const body=await json(await c.send(good()),409);assert.equal(body.errors[0].code,"NOT_ELIGIBLE",label);
+   // eligibility is decided before the month and the CSV content
+   assert.equal((await json(await c.send(c.form("not-a-month",s.map,JAN_GL,JAN_SUB)),409)).errors[0].code,"NOT_ELIGIBLE",label);
+  }
+ }
+ assert.deepEqual((await wsState(c,[f.workspaceB.id]))[f.workspaceB.id],baseline[f.workspaceB.id]);
+ // the real opening entry restores eligibility
+ const opening=await prisma.journalEntry.findFirstOrThrow({where:{workspaceId,source:"opening",status:"posted",entryDate:new Date("2025-01-01"),lines:{some:{accountId:s.ar.id}}}});
+ await relink(opening.id,"2024-12-31");
+ // the four ineligible fixtures are balanced posted/draft entries that would otherwise change January figures
+ await prisma.journalEntry.deleteMany({where:{id:{in:extras.map(x=>x.id)}}});
+ const before=await wsState(c,ids);
+ for(const user of [f.admin,f.operator]){c.as(user);const ok=await json(await c.send(good()),200);assert.deepEqual([ok.rows,ok.differenceCount,ok.unverifiableCount],[[],0,0]);}
+ // an inactive member is refused and nothing changes
+ await prisma.workspaceMember.updateMany({where:{workspaceId,userId:f.operator.id},data:{isActive:false}});
+ try{c.as(f.operator);await json(await c.send(good()),403);}finally{await prisma.workspaceMember.updateMany({where:{workspaceId,userId:f.operator.id},data:{isActive:true}});}
+ assert.deepEqual(await wsState(c,ids),before);
 }));
