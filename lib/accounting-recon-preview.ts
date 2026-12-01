@@ -150,12 +150,14 @@ export type ReconRow={scope:"gl"|"partner";accountId:string;accountCode:string;a
 export type Consistency={accountId:string;accountCode:string;side:"internal"|"external";code:"GL_SUB_MISMATCH";gl:ReturnType<typeof str>;subledger:ReturnType<typeof str>};
 // Not an amount difference: the data needed to compare is absent or the internal books cannot be assigned. Never treated as 0.
 export type UnverifiableCode="DETAIL_NOT_PROVIDED"|"EXTERNAL_DETAIL_MISSING"|"GL_NOT_PROVIDED"|"INTERNAL_PARTNER_UNASSIGNED";
-export type Unverifiable={accountId:string;accountCode:string;accountName:string;vendorId:string|null;vendorCode:string|null;vendorName:string|null;code:UnverifiableCode};
+// partners is only set for INTERNAL_PARTNER_UNASSIGNED: the vendors of that account whose comparison cannot be proven (detail list of the one account-level diagnosis, not extra diagnoses).
+export type Unverifiable={accountId:string;accountCode:string;accountName:string;vendorId:string|null;vendorCode:string|null;vendorName:string|null;code:UnverifiableCode;partners?:{vendorId:string|null;vendorCode:string|null;vendorName:string|null}[]};
+export const reconCountUnits={matchedCount:"비교키 일치 수",differenceCount:"금액·등식 차이 항목 수",unverifiableCount:"자료누락·미지정 진단 수"} as const;
 export type CompareInput={gl:InternalGl[];sub:InternalSub[];externalGl:ExternalGl[];externalSub:ExternalSub[];mapping:Mapping};
 type Who={vendorId:string|null;vendorCode:string|null;vendorName:string|null};
 
 export function compareRecon(input:CompareInput){
- const {mapping}=input,rows:ReconRow[]=[],consistency:Consistency[]=[],unverifiable:Unverifiable[]=[],seenU=new Set<string>();let matched=0;
+ const {mapping}=input,rows:ReconRow[]=[],consistency:Consistency[]=[],unverifiable:Unverifiable[]=[],seenU=new Set<string>(),affected=new Map<string,Who[]>();let matched=0;
  const acct=new Map(input.gl.map(a=>[a.accountId,a]));
  const extGl=new Map(input.externalGl.map(r=>[mapping.account.get(r.key)!,r]));
  const extSub=new Map(input.externalSub.map(r=>[`${mapping.account.get(r.accountKey)!}\0${mapping.partner.get(r.partnerKey)!}`,r]));
@@ -188,10 +190,11 @@ export function compareRecon(input:CompareInput){
    continue;
   }
   const i=s?.figures??zero,cmp=compareFigures(i,e.figures),eq:ReconRowCode[]=e.equationHolds?[]:["EXTERNAL_EQUATION"];
-  const push=(codes:ReconRowCode[])=>rows.push({scope:"partner",accountId,accountCode:a.code,accountName:a.name,accountActive:a.active,vendorId:vendorId||null,vendorCode:s?.vendorCode??null,vendorName:s?.vendorName??null,externalKey:e.accountKey,externalPartnerKey:e.partnerKey,internal:str(i),external:str(e.figures),codes});
+  // unknownInternal: the internal amount of this vendor cannot be proven (unassigned lines in the account), so it is shown as unknown (null), never as 0.
+  const push=(codes:ReconRowCode[],unknownInternal=false)=>rows.push({scope:"partner",accountId,accountCode:a.code,accountName:a.name,accountActive:a.active,vendorId:vendorId||null,vendorCode:s?.vendorCode??null,vendorName:s?.vendorName??null,externalKey:e.accountKey,externalPartnerKey:e.partnerKey,internal:unknownInternal?null:str(i),external:str(e.figures),codes});
   if(cmp.length&&unassigned.has(accountId)){
    // Internal lines without a vendor might belong to this vendor: the difference is not provable, so it is neither allocated nor counted. Only the external-only equation failure stays.
-   unver(accountId,"INTERNAL_PARTNER_UNASSIGNED",who);if(eq.length)push(eq);continue;
+   unver(accountId,"INTERNAL_PARTNER_UNASSIGNED");affected.set(accountId,[...(affected.get(accountId)??[]),who]);if(eq.length)push(eq,true);continue;
   }
   const codes=[...eq,...cmp];if(codes.length)push(codes);else matched++;
  }
@@ -208,7 +211,8 @@ export function compareRecon(input:CompareInput){
   else if(!list.length){if(hasActivity(g.figures)||subsOf.some(s=>s.vendorId!==null&&hasActivity(s.figures)))unver(a.accountId,"DETAIL_NOT_PROVIDED");}
   else if(!same(sum,g.figures))consistency.push({accountId:a.accountId,accountCode:a.code,side:"external",code:"GL_SUB_MISMATCH",gl:str(g.figures),subledger:str(sum)});
  }
+ for(const u of unverifiable)if(u.code==="INTERNAL_PARTNER_UNASSIGNED")u.partners=[...(affected.get(u.accountId)??[])].sort((x,y)=>(x.vendorCode??"").localeCompare(y.vendorCode??"")||(x.vendorId??"").localeCompare(y.vendorId??""));
  rows.sort((x,y)=>x.scope.localeCompare(y.scope)||x.accountCode.localeCompare(y.accountCode)||(x.vendorCode??"").localeCompare(y.vendorCode??"")||(x.vendorId??"").localeCompare(y.vendorId??""));
  unverifiable.sort((x,y)=>x.accountCode.localeCompare(y.accountCode)||x.code.localeCompare(y.code)||(x.vendorId??"").localeCompare(y.vendorId??""));
- return {rows,consistency,unverifiable,matchedCount:matched,differenceCount:rows.length+consistency.length,unverifiableCount:unverifiable.length};
+ return {rows,consistency,unverifiable,matchedCount:matched,differenceCount:rows.length+consistency.length,unverifiableCount:unverifiable.length,countUnits:reconCountUnits};
 }

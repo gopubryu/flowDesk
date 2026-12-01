@@ -110,11 +110,18 @@ test("recon preview denies unauthorized, unmapped, foreign and ineligible reques
 }));
 
 // ---- QA correction scenarios (isolated PostgreSQL in GitHub Actions only; never run locally) ----
-// Meaningful data in BOTH workspaces: B gets onboarding, accounts, vendors, posted+draft entries, a draft and (via its own set-less state) must stay untouched; A gets a draft row.
-async function bothWorkspaces(c:Awaited<ReturnType<typeof setup>>,f:WorkspaceFixture){
- await seedOpening(c.prisma as never,f.workspaceB.id);
+// Meaningful data in BOTH workspaces. A: its locked set gets a draft really linked to it (openingSetId). B: onboarding, accounts, vendors, posted+draft entries, a posted opening entry dated on its books start, a locked set on that entry and a linked draft. Must be called after A holds an active set.
+async function linkedDraft(c:Awaited<ReturnType<typeof setup>>,workspaceId:string){
  const d="b".repeat(64);
- for(const id of [c.workspaceId,f.workspaceB.id])await c.prisma.$executeRaw`INSERT INTO "OpeningCsvDraft" ("workspaceId","revision","asOfDate","entryDate","payload","payloadDigest","snapshotDigest","sourceDigest","lineCount","debitTotal","creditTotal","createdBy","updatedBy","updatedAt") VALUES (${id},1,'2024-12-31'::date,'2025-01-01'::date,'[]'::jsonb,${d},${d},${d},2,10,10,'fixture','fixture',now())`;
+ await c.prisma.$executeRaw`INSERT INTO "OpeningCsvDraft" ("workspaceId","openingSetId","revision","asOfDate","entryDate","payload","payloadDigest","snapshotDigest","sourceDigest","lineCount","debitTotal","creditTotal","createdBy","updatedBy","updatedAt") VALUES (${workspaceId},(SELECT id FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId} AND status IN ('locked','tentative')),1,'2024-12-31'::date,'2025-01-01'::date,'[]'::jsonb,${d},${d},${d},2,10,10,'fixture','fixture',now())`;
+}
+async function bothWorkspaces(c:Awaited<ReturnType<typeof setup>>,f:WorkspaceFixture){
+ const {prisma}=c,b=f.workspaceB.id;
+ await seedOpening(prisma as never,b);
+ const [bank,owner]=await Promise.all([prisma.glAccount.findFirstOrThrow({where:{workspaceId:b,code:"BANK"}}),prisma.glAccount.findFirstOrThrow({where:{workspaceId:b,code:"OWNER"}})]);
+ const opening=await prisma.journalEntry.create({data:{workspaceId:b,status:"posted",source:"opening",entryDate:new Date("2025-01-01"),processedAt:new Date(),lines:{create:[{accountId:bank.id,debit:"90",credit:"0",position:0},{accountId:owner.id,debit:"0",credit:"90",position:1}]}}});
+ await lockSet(prisma,b,opening.id,"locked","c".repeat(64));
+ await linkedDraft(c,c.workspaceId);await linkedDraft(c,b);
 }
 async function wsState(c:Awaited<ReturnType<typeof setup>>,ids:string[]){
  const {prisma}=c,out:Record<string,unknown>={};
@@ -213,7 +220,7 @@ test("recon preview requires a locked set linked to a posted opening entry dated
  const {prisma,workspaceId}=c,s=await seed(c,"locked");await bothWorkspaces(c,f);
  const ids=[f.workspaceA.id,f.workspaceB.id],good=()=>c.form("2025-01",s.map,JAN_GL,JAN_SUB);
  const entry=(date:string,source:string,status:"posted"|"draft")=>prisma.journalEntry.create({data:{workspaceId,status,source,entryDate:new Date(date),processedAt:status==="posted"?new Date():null,lines:{create:[{accountId:s.bank.id,debit:"10",credit:"0",position:0},{accountId:s.owner.id,debit:"0",credit:"10",position:1}]}}});
- const relink=async(entryId:string,asOf:string)=>{await prisma.$executeRaw`DELETE FROM "OpeningCsvDraft" WHERE "workspaceId"=${workspaceId}`;await prisma.$executeRaw`DELETE FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId}`;await lockSet(prisma,workspaceId,entryId,"locked","a".repeat(64),asOf);};
+ const relink=async(entryId:string,asOf:string)=>{await prisma.$executeRaw`DELETE FROM "OpeningCsvDraft" WHERE "workspaceId"=${workspaceId}`;await prisma.$executeRaw`DELETE FROM "OpeningBalanceSet" WHERE "workspaceId"=${workspaceId}`;await lockSet(prisma,workspaceId,entryId,"locked","a".repeat(64),asOf);await linkedDraft(c,workspaceId);};
  const baseline=await wsState(c,[f.workspaceB.id]);
  const extras=[await entry("2025-01-01","manual","posted"),await entry("2025-01-02","opening","posted"),await entry("2025-01-01","opening","draft"),await entry("2025-01-01","opening","posted")];
  for(const user of [f.admin,f.operator]){
@@ -236,5 +243,22 @@ test("recon preview requires a locked set linked to a posted opening entry dated
  // an inactive member is refused and nothing changes
  await prisma.workspaceMember.updateMany({where:{workspaceId,userId:f.operator.id},data:{isActive:false}});
  try{c.as(f.operator);await json(await c.send(good()),403);}finally{await prisma.workspaceMember.updateMany({where:{workspaceId,userId:f.operator.id},data:{isActive:true}});}
+ assert.deepEqual(await wsState(c,ids),before);
+}));
+test("recon preview keeps null-vendor diagnostic groups out of the vendor-key cap and reports one unassigned diagnosis per account",{skip:!enabled},()=>scenario(async(c,f)=>{
+ const {prisma,workspaceId}=c,s=await seed(c,"locked");c.as(f.admin);await bothWorkspaces(c,f);
+ // 2501 partnerRequired accounts: January has +1 on a named vendor and -1 on no vendor, so GL nets to 0 while the sub read sees 2501 vendor groups and 2501 null groups (5002 raw groups, 2501 unique vendor keys).
+ const n=2501;
+ await prisma.glAccount.createMany({data:Array.from({length:n},(_,i)=>({workspaceId,code:`NUL${i}`,name:`nul${i}`,class:"asset" as const,normalBalance:"debit" as const,partnerRequired:true}))});
+ const created=await prisma.glAccount.findMany({where:{workspaceId,code:{startsWith:"NUL"}},select:{id:true}});
+ for(let i=0;i<created.length;i+=250){const chunk=created.slice(i,i+250);
+  await prisma.journalEntry.create({data:{workspaceId,status:"posted",source:"manual",entryDate:new Date("2025-01-15"),processedAt:new Date(),lines:{create:chunk.flatMap((a,k)=>[{accountId:a.id,vendorId:s.p.id,debit:"1",credit:"0",position:2*k},{accountId:a.id,debit:"0",credit:"1",position:2*k+1}])}}});}
+ const ids=[f.workspaceA.id,f.workspaceB.id],before=await wsState(c,ids);
+ const ok=await json(await c.send(c.form("2025-02",s.map,FEB_GL,FEB_SUB)),200);
+ assert.equal(ok.truncated,false);assert.equal(ok.differenceCount,0);
+ const un=ok.unverifiable.filter((u:{code:string})=>u.code==="INTERNAL_PARTNER_UNASSIGNED");
+ assert.equal(un.length,n,"one diagnosis per account, not one per vendor");
+ assert.ok(un.every((u:{partners:unknown[]})=>Array.isArray(u.partners)));
+ assert.deepEqual(ok.countUnits,{matchedCount:"비교키 일치 수",differenceCount:"금액·등식 차이 항목 수",unverifiableCount:"자료누락·미지정 진단 수"});
  assert.deepEqual(await wsState(c,ids),before);
 }));

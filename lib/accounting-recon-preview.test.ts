@@ -169,12 +169,14 @@ test("comparison key cap counts unique GL+partner keys once and rejects beyond 5
  assert.equal(code(()=>compareRecon({gl:make(4999),sub,externalGl:[],externalSub:[],mapping:empty.m})),"TOO_MANY_ACCOUNTS");
 });
 const hdr=(f:keyof typeof reconHeaders)=>enc(reconHeaders[f].join(",")+"\n");
-function fakeTx(o:{gl?:unknown[];sub?:unknown[];locked?:boolean}={}){
+function fakeTx(o:{gl?:unknown[];sub?:unknown[];nullSub?:unknown[];accounts?:unknown[];locked?:boolean}={}){
  const calls:{sql:string;values:unknown[]}[]=[];
- const tx={workspace:{findUniqueOrThrow:async()=>({booksStartDate:new Date("2025-01-01T00:00:00Z")})},glAccount:{findMany:async()=>[]},vendor:{findMany:async()=>[]},
+ const tx={workspace:{findUniqueOrThrow:async()=>({booksStartDate:new Date("2025-01-01T00:00:00Z")})},glAccount:{findMany:async()=>o.accounts??[]},vendor:{findMany:async()=>[]},
   $queryRaw:async(q:{sql:string;values:unknown[]})=>{calls.push({sql:q.sql,values:q.values});
    if(q.sql.includes("OpeningBalanceSet"))return o.locked===false?[]:[{id:"s"}];
-   return q.sql.includes('LEFT JOIN "Vendor"')?(o.sub??[]):(o.gl??[]);}};
+   if(/"vendorId" IS NULL/.test(q.sql))return o.nullSub??[];
+   if(q.sql.includes('LEFT JOIN "Vendor"'))return /"vendorId" IS NOT NULL/.test(q.sql)?(o.sub??[]):[...(o.sub??[]),...(o.nullSub??[])];
+   return o.gl??[];}};
  return {tx,calls};
 }
 const input=(yearMonth="2025-01")=>({yearMonth,files:{recon_map:hdr("recon_map"),recon_gl:hdr("recon_gl"),recon_ar_ap:hdr("recon_ar_ap")}});
@@ -194,8 +196,9 @@ test("S1 aggregate queries floor at books start, are bounded to cap+1 and refuse
  const r=await reconPreviewInSnapshot(ok.tx as never,actor,input(),now);
  assert.deepEqual([r.differenceCount,r.unverifiableCount,r.truncated],[0,5000,false]);
  const agg=ok.calls.filter(c=>!c.sql.includes("OpeningBalanceSet"));
- assert.equal(agg.length,2);
- for(const c of agg){assert.match(c.sql,/e\."entryDate">=(\$\d+|\?)::date/);assert.match(c.sql,/LIMIT\s+(\$\d+|\?)/);assert.ok(c.values.includes(5001));assert.ok(c.values.includes("2025-01-01"));}
+ assert.equal(agg.length,3);
+ for(const c of agg){assert.match(c.sql,/e\."entryDate">=(\$\d+|\?)::date/);assert.ok(c.values.includes("2025-01-01"));}
+ for(const c of agg.filter(x=>!/"vendorId" IS NULL/.test(x.sql))){assert.match(c.sql,/LIMIT\s+(\$\d+|\?)/);assert.ok(c.values.includes(5001));}
  const over=fakeTx({gl:Array.from({length:5001},(_,i)=>glRow(i))});
  assert.equal(await run(()=>reconPreviewInSnapshot(over.tx as never,actor,input(),now)),"TOO_MANY_ACCOUNTS:400");
  const overSub=fakeTx({sub:Array.from({length:5001},(_,i)=>({...glRow(i),partnerRequired:true,vendorId:`v${i}`,vendorCode:null,vendorName:null}))});
@@ -211,9 +214,9 @@ test("UI is a partnerRequired-account detail comparison with compatible file tok
 });
 test("CI wires the S1 browser E2E, the raised runtime guard and the named recon scenario guard",()=>{
  const ci=readFileSync(".github/workflows/integration-tests.yml","utf8");
- for(const v of ["scripts/accounting-recon-ui-e2e.ts","-lt 108","recon_passed","recon preview","set -o pipefail"])assert.ok(ci.includes(v),v);
+ for(const v of ["scripts/accounting-recon-ui-e2e.ts","-lt 109","recon_passed","recon preview","set -o pipefail"])assert.ok(ci.includes(v),v);
  const runtime=readFileSync("lib/accounting-recon-preview-runtime.integration.ts","utf8");
- assert.equal([...runtime.matchAll(/^test\("recon preview /gm)].length,7);
+ assert.equal([...runtime.matchAll(/^test\("recon preview /gm)].length,8);
  assert.match(readFileSync("lib/runtime-api.integration.ts","utf8"),/accounting-recon-preview-runtime/);
 });
 
@@ -233,7 +236,8 @@ test("internal unassigned lines make the affected vendor pair unverifiable; inde
  const sub:InternalSub[]=[{accountId:"a",vendorId:null,vendorCode:null,vendorName:null,figures:fig(0,30,0)}];
  const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:p.sub,mapping:m});
  assert.deepEqual(r.rows,[]);assert.equal(r.differenceCount,0);
- assert.deepEqual(r.unverifiable.map(u=>[u.code,u.vendorId]).sort(),[["INTERNAL_PARTNER_UNASSIGNED",null],["INTERNAL_PARTNER_UNASSIGNED","v1"]]);
+ assert.deepEqual(r.unverifiable.map(u=>[u.code,u.vendorId]),[["INTERNAL_PARTNER_UNASSIGNED",null]]);
+ assert.deepEqual(r.unverifiable[0].partners?.map(x=>x.vendorId),["v1"]);assert.equal(r.unverifiableCount,1);
  assert.equal(r.unverifiable.some(u=>u.code==="GL_NOT_PROVIDED"),false);
  // no allocation: the unassigned line is never copied onto the vendor row
  assert.equal(r.matchedCount,1);
@@ -250,8 +254,11 @@ test("internal unassigned lines make the affected vendor pair unverifiable; inde
 test("SQL groups are limited to comparison-relevant groups, ordered, and the sentinel is never silently dropped",async()=>{
  const g=fakeTx();await reconPreviewInSnapshot(g.tx as never,actor,input(),now);
  const agg=g.calls.filter(c=>!c.sql.includes("OpeningBalanceSet"));
- assert.equal(agg.length,2);
- for(const c of agg){assert.match(c.sql,/HAVING/);assert.match(c.sql,/<>/);assert.match(c.sql,/ORDER BY/);assert.match(c.sql,/LIMIT/);}
+ assert.equal(agg.length,3);
+ for(const c of agg){assert.match(c.sql,/HAVING/);assert.match(c.sql,/<>/);assert.match(c.sql,/ORDER BY/);}
+ // the null-vendor diagnostic read is separate and carries no cap; the two comparison-key reads keep the cap+1 sentinel
+ assert.equal(agg.filter(c=>/LIMIT/.test(c.sql)).length,2);
+ assert.equal(agg.filter(c=>/"vendorId" IS NULL/.test(c.sql)).length,1);
  // exactly cap rows pass, cap+1 rows (the sentinel) fail the whole request, in either aggregate
  const edge=fakeTx({gl:Array.from({length:5000},(_,i)=>glRow(i))});
  await reconPreviewInSnapshot(edge.tx as never,actor,input(),now);
@@ -273,4 +280,46 @@ test("UI invalidates earlier requests on change and resubmit and guards every st
  assert.match(body,/catch\{if\(current\(\)\)setResult/);assert.match(body,/finally\{if\(current\(\)\)\{setBusy\(false\)/);
  const sets=[...body.matchAll(/set(?:Result|Busy)\(/g)].length;
  assert.equal(sets,5);
+});
+
+test("one unassigned diagnosis per account lists the affected vendors and names its count units",()=>{
+ const {p,m}=sc(["account,AR,a","partner,P,v1","partner,Q,v2"],["AR,0,0,30,0,30,0"],["AR,P,0,0,15,0,15,0","AR,Q,0,0,15,0,15,0"]);
+ const sub:InternalSub[]=[{accountId:"a",vendorId:null,vendorCode:null,vendorName:null,figures:fig(0,30,0)}];
+ const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:p.sub,mapping:m});
+ assert.deepEqual(r.unverifiable.map(u=>[u.code,u.accountId,u.vendorId]),[["INTERNAL_PARTNER_UNASSIGNED","a",null]]);
+ assert.deepEqual(r.unverifiable[0].partners?.map(x=>x.vendorId),["v1","v2"]);
+ assert.deepEqual([r.differenceCount,r.unverifiableCount,r.rows.length],[0,1,0]);
+ assert.deepEqual(r.countUnits,{matchedCount:"비교키 일치 수",differenceCount:"금액·등식 차이 항목 수",unverifiableCount:"자료누락·미지정 진단 수"});
+});
+test("external equation failure stays independent while the unprovable internal amount is null, never 0",()=>{
+ const {p,m}=sc(["account,AR,a","partner,P,v1"],["AR,0,0,30,0,30,0"],["AR,P,0,0,30,0,29,0"]);
+ const sub:InternalSub[]=[{accountId:"a",vendorId:null,vendorCode:null,vendorName:null,figures:fig(0,30,0)}];
+ const r=compareRecon({gl:[gl("a",fig(0,30,0),true)],sub,externalGl:p.gl,externalSub:p.sub,mapping:m});
+ const rows=r.rows.filter(x=>x.scope==="partner");
+ assert.equal(rows.length,1);assert.deepEqual(rows[0].codes,["EXTERNAL_EQUATION"]);
+ assert.equal(rows[0].internal,null);assert.notEqual(rows[0].external,null);
+ assert.equal(r.unverifiable.filter(u=>u.code==="INTERNAL_PARTNER_UNASSIGNED").length,1);
+});
+test("null-vendor activity groups are read separately and never count against the vendor-key cap (2501 keys, 5002 raw groups)",async()=>{
+ const mk=(i:number)=>({accountId:`a${i}`,code:`C${i}`,name:`n${i}`,active:true,partnerRequired:true});
+ const assigned=(i:number)=>({...mk(i),vendorId:"v",vendorCode:"V",vendorName:"v",od:"1",oc:"0",pd:"0",pc:"0"});
+ const unassigned=(i:number)=>({...mk(i),od:"0",oc:"1",pd:"0",pc:"0"});
+ const accs=(k:number)=>Array.from({length:k},(_,i)=>({id:`a${i}`,code:`C${i}`,name:`n${i}`,active:true,partnerRequired:true}));
+ const rng=(k:number)=>Array.from({length:k},(_,i)=>i);
+ const ok=fakeTx({accounts:accs(2501),sub:rng(2501).map(assigned),nullSub:rng(2501).map(unassigned)});
+ const r=await reconPreviewInSnapshot(ok.tx as never,actor,input(),now);
+ assert.deepEqual([r.differenceCount,r.unverifiableCount,r.truncated,r.rows.length],[0,5002,false,0]);
+ // exactly 5000 unique vendor keys next to 5000 null groups is accepted; 5001 vendor keys are refused by the sentinel for the whole request
+ const edge=fakeTx({accounts:accs(5000),sub:rng(5000).map(assigned),nullSub:rng(5000).map(unassigned)});
+ assert.equal((await reconPreviewInSnapshot(edge.tx as never,actor,input(),now)).truncated,false);
+ assert.equal(await run(()=>reconPreviewInSnapshot(fakeTx({accounts:accs(5001),sub:rng(5001).map(assigned)}).tx as never,actor,input(),now)),"TOO_MANY_ACCOUNTS:400");
+});
+test("UI names the three count units, shows unknown internal amounts and lists the affected vendors",()=>{
+ const ui=readFileSync("app/accounting/recon/page.tsx","utf8");
+ for(const v of ["비교키 일치","금액·등식 차이 항목","자료누락·미지정 진단","미확인","partners","recon-error"])assert.ok(ui.includes(v),v);
+});
+test("E2E races use one matcher reference for route/unroute, explicit upstream/delivery/page barriers and no frame-based settling",()=>{
+ const e=readFileSync("scripts/accounting-recon-ui-e2e.ts","utf8");
+ assert.match(e,/page\.unroute\(matcher,handler\)/);assert.doesNotMatch(e,/unroute\(\(\)\s*=>/);assert.doesNotMatch(e,/requestAnimationFrame/);
+ for(const v of ["await route.fetch()","delivered","jsonDone","fetchDone","ignoreAbort","gate","route.abort"])assert.ok(e.includes(v),v);
 });

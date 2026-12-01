@@ -8,7 +8,7 @@ import {activeWorkspaceId} from "@/lib/master-data-client";
 import {reconHeaders} from "@/lib/accounting-recon-preview";
 type Fig={openingNet:string;periodDebit:string;periodCredit:string;closingNet:string}|null;
 type Row={scope:string;accountCode:string;accountName:string;vendorCode:string|null;internal:Fig;external:Fig;codes:string[]};
-type Unver={accountCode:string;accountName:string;vendorCode:string|null;code:string};
+type Unver={accountCode:string;accountName:string;vendorCode:string|null;code:string;partners?:{vendorId:string|null;vendorCode:string|null}[]};
 type Result={status:number;error?:string;errors?:{message:string;file:string;row?:number;code?:string}[];yearMonth?:string;rows?:Row[];consistency?:{accountCode:string;side:string;code:string}[];unverifiable?:Unver[];matchedCount?:number;differenceCount?:number;unverifiableCount?:number;taxReviewStatus?:string;openingCompleteness?:string};
 const names={recon_map:"ID 매핑",recon_gl:"외부 GL",recon_ar_ap:"외부 거래처 필수 계정 상세"} as const;
 const unverLabel:Record<string,string>={DETAIL_NOT_PROVIDED:"외부 상세 미제공",EXTERNAL_DETAIL_MISSING:"이 거래처의 외부 상세 없음",GL_NOT_PROVIDED:"외부 GL 미제공",INTERNAL_PARTNER_UNASSIGNED:"내부 거래처 미지정"};
@@ -39,13 +39,13 @@ export default function ReconPreviewPage(){
    <label className="block">대사 월<Input name="yearMonth" aria-label="대사 월" placeholder="YYYY-MM" required onChange={clear}/></label>
    {(Object.keys(names) as (keyof typeof names)[]).map(k=><label className="block" key={k}>{names[k]} ({k}.csv)<Input type="file" name={k} accept=".csv" aria-label={names[k]} required onChange={clear}/><span className="text-xs">헤더: {reconHeaders[k].join(",")}</span></label>)}
    <Button type="submit" disabled={busy}>{busy?"비교 중…":"비교"}</Button></form></CardContent></Card>
-  {result?.error&&<p role="alert" className="text-destructive">{result.error}{reason&&<span className="block">{reason}</span>}{result.errors?.map((x,i)=><span key={i} className="block">{x.file}{x.row?` ${x.row}행`:""}: {x.message}</span>)}</p>}
+  {result?.error&&<p role="alert" data-testid="recon-error" className="text-destructive">{result.error}{reason&&<span className="block">{reason}</span>}{result.errors?.map((x,i)=><span key={i} className="block">{x.file}{x.row?` ${x.row}행`:""}: {x.message}</span>)}</p>}
   {result?.rows&&<Card><CardContent className="space-y-2 p-4"><div data-testid="recon-result" className="space-y-2"><p data-testid="recon-target-month">대상 월: {result.yearMonth}</p>
-   <p data-testid="recon-counts">일치 {result.matchedCount}건 · 차이 {result.differenceCount}건 · 검증불가 {result.unverifiableCount}건 · 세무 검토 {result.taxReviewStatus==="not_reviewed"?"미검토":"-"} · 기초 검증 {result.openingCompleteness==="not_verified"?"미확인":"-"}</p>
-   <p className="text-xs text-muted-foreground">검증불가는 금액 불일치가 아니라 비교에 필요한 자료가 없거나 내부 거래처가 지정되지 않은 항목입니다. 일치 건수는 완전성을 뜻하지 않습니다.</p>
+   <p data-testid="recon-counts">비교키 일치 {result.matchedCount}건 · 금액·등식 차이 항목 {result.differenceCount}건 · 자료누락·미지정 진단 {result.unverifiableCount}건 · 세무 검토 {result.taxReviewStatus==="not_reviewed"?"미검토":"-"} · 기초 검증 {result.openingCompleteness==="not_verified"?"미확인":"-"}</p>
+   <p className="text-xs text-muted-foreground">건수 단위: 비교키 일치는 GL·거래처 비교키 수, 금액·등식 차이 항목은 차이 행과 GL-상세 합계 불일치 수, 자료누락·미지정 진단은 계정(또는 거래처) 단위 진단 수입니다. 자료누락·미지정은 금액 불일치가 아니며, 내부 거래처 미지정은 계정당 1건으로 묶고 영향 거래처를 함께 표시합니다. 판단할 수 없는 내부 금액은 미확인으로 표시하며 일치 건수는 완전성을 뜻하지 않습니다.</p>
    <table className="w-full text-sm"><thead><tr><th>구분</th><th>계정</th><th>거래처</th><th>사유</th><th>FlowDesk 기초/차변/대변/기말</th><th>외부</th></tr></thead><tbody>
-   {result.rows.map((x,i)=><tr key={i}><td>{x.scope==="gl"?"GL":"거래처 필수 계정 상세"}</td><td>{x.accountCode} {x.accountName}</td><td>{x.vendorCode??"-"}</td><td>{x.codes.join(", ")}</td><td>{fig(x.internal)}</td><td>{fig(x.external)}</td></tr>)}</tbody></table>
+   {result.rows.map((x,i)=><tr key={i}><td>{x.scope==="gl"?"GL":"거래처 필수 계정 상세"}</td><td>{x.accountCode} {x.accountName}</td><td>{x.vendorCode??"-"}</td><td>{x.codes.join(", ")}</td><td>{x.internal?fig(x.internal):"미확인"}</td><td>{fig(x.external)}</td></tr>)}</tbody></table>
    {result.consistency?.map((c,i)=><p key={i}>{c.accountCode} ({c.side==="internal"?"FlowDesk":"외부"}): GL과 상세 합계 불일치</p>)}
-   {result.unverifiable&&result.unverifiable.length>0&&<div data-testid="recon-unverifiable"><h2 className="font-semibold">검증불가</h2>{result.unverifiable.map((u,i)=><p key={i}>{u.accountCode} {u.accountName}{u.vendorCode?` / ${u.vendorCode}`:""}: {unverLabel[u.code]??u.code}</p>)}</div>}</div></CardContent></Card>}
+   {result.unverifiable&&result.unverifiable.length>0&&<div data-testid="recon-unverifiable"><h2 className="font-semibold">검증불가 (자료누락·미지정 진단)</h2>{result.unverifiable.map((u,i)=><p key={i}>{u.accountCode} {u.accountName}{u.vendorCode?` / ${u.vendorCode}`:""}: {unverLabel[u.code]??u.code}{u.partners&&u.partners.length>0?` (영향 거래처: ${u.partners.map(p=>p.vendorCode??p.vendorId??"-").join(", ")})`:""}</p>)}</div>}</div></CardContent></Card>}
  </div>;
 }

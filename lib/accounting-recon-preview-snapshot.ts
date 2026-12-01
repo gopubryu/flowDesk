@@ -33,16 +33,21 @@ export async function reconPreviewInSnapshot(tx:Prisma.TransactionClient,actor:A
  const subRows=await tx.$queryRaw<Raw[]>(Prisma.sql`SELECT a.id AS "accountId",a.code,a.name,a.active,a."partnerRequired",l."vendorId",v.code AS "vendorCode",v.name AS "vendorName",${sums}
   FROM "JournalLine" l JOIN "JournalEntry" e ON e.id=l."entryId" AND e."workspaceId"=l."workspaceId" JOIN "GlAccount" a ON a.id=l."accountId" AND a."workspaceId"=l."workspaceId"
   LEFT JOIN "Vendor" v ON v.id=l."vendorId" AND v."workspaceId"=l."workspaceId"
-  WHERE l."workspaceId"=${ws} AND e."workspaceId"=${ws} AND e.status='posted' AND e."entryDate">=${books}::date AND e."entryDate"<=${monthEnd}::date AND a."partnerRequired"
+  WHERE l."workspaceId"=${ws} AND e."workspaceId"=${ws} AND e.status='posted' AND e."entryDate">=${books}::date AND e."entryDate"<=${monthEnd}::date AND a."partnerRequired" AND l."vendorId" IS NOT NULL
   GROUP BY a.id,l."vendorId",v.code,v.name HAVING ${active} ORDER BY a.id,l."vendorId" LIMIT ${RECON_ROW_LIMIT+1}::int`);
- // Bounded reads (cap+1) over comparison-relevant groups only: any overflow rejects the whole preview, never a partial result.
+ // Diagnostic read of internal lines without a vendor: at most one row per account, never a comparison key, so it is not part of the cap. It is read in the same snapshot.
+ const nullRows=await tx.$queryRaw<Raw[]>(Prisma.sql`SELECT a.id AS "accountId",a.code,a.name,a.active,a."partnerRequired",NULL::text AS "vendorId",NULL::text AS "vendorCode",NULL::text AS "vendorName",${sums}
+  FROM "JournalLine" l JOIN "JournalEntry" e ON e.id=l."entryId" AND e."workspaceId"=l."workspaceId" JOIN "GlAccount" a ON a.id=l."accountId" AND a."workspaceId"=l."workspaceId"
+  WHERE l."workspaceId"=${ws} AND e."workspaceId"=${ws} AND e.status='posted' AND e."entryDate">=${books}::date AND e."entryDate"<=${monthEnd}::date AND a."partnerRequired" AND l."vendorId" IS NULL
+  GROUP BY a.id HAVING ${active} ORDER BY a.id`);
+ // Bounded reads (cap+1) over comparison-relevant groups only (GL accounts and vendor-assigned keys): any overflow rejects the whole preview, never a partial result.
  if(glRaw.length>RECON_ROW_LIMIT||subRows.length>RECON_ROW_LIMIT)throw new ReconError("TOO_MANY_ACCOUNTS");
  const fig=(r:Raw)=>internalFigures(BigInt(r.od)-BigInt(r.oc),BigInt(r.pd),BigInt(r.pc));
  const gl:InternalGl[]=glRaw.map(r=>({accountId:r.accountId,code:r.code,name:r.name,active:r.active,partnerRequired:r.partnerRequired,figures:fig(r)}));
  // Accounts with no lines at all still need to be addressable when the external file lists them.
  const have=new Set(gl.map(g=>g.accountId));
  for(const a of accounts)if(!have.has(a.id))gl.push({accountId:a.id,code:a.code,name:a.name,active:a.active,partnerRequired:a.partnerRequired,figures:internalFigures(BigInt(0),BigInt(0),BigInt(0))});
- const sub:InternalSub[]=subRows.map(r=>({accountId:r.accountId,vendorId:r.vendorId??null,vendorCode:r.vendorCode??null,vendorName:r.vendorName??null,figures:fig(r)}));
+ const sub:InternalSub[]=[...subRows,...nullRows].map(r=>({accountId:r.accountId,vendorId:r.vendorId??null,vendorCode:r.vendorCode??null,vendorName:r.vendorName??null,figures:fig(r)}));
  const result=compareRecon({gl,sub,externalGl:parsed.gl,externalSub:parsed.sub,mapping});
  return {workspaceId:ws,yearMonth:input.yearMonth,monthStart,monthEnd,booksStartDate:books,statusBasis:"posted",amountUnit:"KRW_INTEGER",format:"product_standard_csv",
   formatNotice:"제품 표준 CSV 형식입니다. 실제 세무사·전기 프로그램 파일 형식은 확인되지 않았으며 자동 변환·추정하지 않습니다.",
