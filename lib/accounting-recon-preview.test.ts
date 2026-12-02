@@ -321,7 +321,9 @@ test("UI names the three count units, shows unknown internal amounts and lists t
 });
 test("E2E races use one matcher reference for route/unroute, explicit upstream/delivery/page barriers and no frame-based settling",()=>{
  const e=readFileSync("scripts/accounting-recon-ui-e2e.ts","utf8");
- assert.match(e,/page\.unroute\(matcher,handler\)/);assert.doesNotMatch(e,/unroute\(\(\)\s*=>/);assert.doesNotMatch(e,/requestAnimationFrame/);
+ assert.match(e,/page\.unroute\(matcher,handler\)/);
+ // error assertions are scoped to the error region: a page-wide alert/status role also matches the Next.js route announcer
+ assert.doesNotMatch(e,/page\.getByRole\("(alert|status)"\)/);assert.match(e,/getByTestId\("recon-error"\);await expect\(x\)\.toHaveAttribute\("role","alert"\)/);assert.doesNotMatch(e,/unroute\(\(\)\s*=>/);assert.doesNotMatch(e,/requestAnimationFrame/);
  for(const v of ["await route.fetch()","delivered","jsonDone","fetchDone","ignoreAbort","gate","route.abort"])assert.ok(e.includes(v),v);
 });
 

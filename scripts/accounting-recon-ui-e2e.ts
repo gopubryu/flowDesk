@@ -41,6 +41,8 @@ async function main(){
    };
   });const errors:string[]=[];page.on("pageerror",e=>errors.push(e.name));
   const fill=async(month:string,f:ReturnType<typeof files>)=>{await page.getByLabel("대사 월").fill(month);for(const [k,v] of Object.entries(f))await page.locator(`input[name=${k}]`).setInputFiles(v);};
+  // The page error region. A page-wide alert-role locator also matches the Next.js route announcer, so error assertions are scoped to this element and still require its alert role.
+  const errorBox=async()=>{const x=page.getByTestId("recon-error");await expect(x).toHaveAttribute("role","alert");return x;};
   const submit=async()=>{const r=page.waitForResponse(x=>new URL(x.url()).pathname==="/api/accounting/recon-preview"&&x.request().method()==="POST");await page.getByRole("button",{name:"비교",exact:true}).click();const res=await r;assert.match(res.headers()["cache-control"],/no-store/);return res;};
   const before=await openingState(prisma,workspaceId);
 
@@ -49,7 +51,7 @@ async function main(){
   await expect(page.getByText("AR/AP 완전성 검증이 아닙니다",{exact:false})).toBeVisible();
   await expect(page.getByRole("button",{name:/저장|승격|확정|인증/})).toHaveCount(0);
   await fill("2025-01",files(GL,SUB));assert.equal((await submit()).status(),409);
-  await expect(page.getByRole("alert")).toContainText("잠금이 끝난 이관 사업장");await expect(page.getByTestId("recon-target-month")).toHaveCount(0);
+  await expect(await errorBox()).toContainText("잠금이 끝난 이관 사업장");await expect(page.getByTestId("recon-target-month")).toHaveCount(0);
 
   // Lock the opening set (fixture) then compare.
   const d="a".repeat(64);
@@ -148,13 +150,13 @@ async function main(){
 
   // Invalid input shows a reason and no stale result.
   await fill("2025-01",files(["B,,0,0,0,0,0"],SUB));assert.equal((await submit()).status(),400);
-  await expect(page.getByRole("alert")).toContainText("빈 칸은 0이 아닙니다");await expect(page.getByTestId("recon-target-month")).toHaveCount(0);
+  await expect(await errorBox()).toContainText("빈 칸은 0이 아닙니다");await expect(page.getByTestId("recon-target-month")).toHaveCount(0);
   assert.deepEqual(await openingState(prisma,workspaceId),open);assert.equal(before.entries.length,open.entries.length);
 
   // VIEWER: the API refuses and the page explains the permission.
   await prisma.workspaceMember.update({where:{workspaceId_userId:{workspaceId,userId}},data:{role:"VIEWER"}});
   await page.reload({waitUntil:"domcontentloaded"});await fill("2025-01",files(GL,SUB));assert.equal((await submit()).status(),403);
-  await expect(page.getByRole("alert")).toContainText("ADMIN 또는 OPERATOR");await expect(page.getByTestId("recon-target-month")).toHaveCount(0);
+  await expect(await errorBox()).toContainText("ADMIN 또는 OPERATOR");await expect(page.getByTestId("recon-target-month")).toHaveCount(0);
   assert.deepEqual(await openingState(prisma,workspaceId),open);assert.deepEqual(errors,[]);
   console.log("accounting recon preview browser PASS: real auth, entry link, not-eligible, exact compare, stale clear, unverifiable detail, no write, VIEWER denied");
  }catch(e){primary=e;}finally{
