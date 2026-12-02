@@ -20,7 +20,8 @@ async function setup(f:WorkspaceFixture){
   x.set("yearMonth",yearMonth);file("recon_map",map);file("recon_gl",gl);file("recon_ar_ap",sub);return x;
  };
  const send=(body:FormData,ws=workspaceId,extra="")=>POST(integrationRequest(`${path}?workspaceId=${ws}${extra}`,{method:"POST",body}));
- const ledger=async()=>ledgerEvidence(await GET(integrationRequest(`/api/accounting/ledger/trial-balance?workspaceId=${workspaceId}&from=2025-01-01&to=2025-02-28`)));
+ // The trial-balance API rejects from<booksStartDate (400), so a scenario that moves the books start passes its own from; before/after comparisons use the same range.
+ const ledger=async(from="2025-01-01")=>ledgerEvidence(await GET(integrationRequest(`/api/accounting/ledger/trial-balance?workspaceId=${workspaceId}&from=${from}&to=2025-02-28`)));
  return {prisma,workspaceId,as,form,send,ledger};
 }
 async function scenario(run:(c:Awaited<ReturnType<typeof setup>>,f:WorkspaceFixture)=>Promise<void>){
@@ -171,7 +172,8 @@ test("recon preview month boundaries, mid-month books start, zero closing and no
  const JAN=["B,0,0,120,0,120,0","O,0,0,0,125,0,125","T,0,0,5,0,5,0"],FEB=["B,120,0,0,0,120,0","O,0,125,5,0,0,120","T,5,0,0,5,0,0"];
  c.as(f.admin);
  await bothWorkspaces(c,f);
- const ids=[f.workspaceA.id,f.workspaceB.id],before=await wsState(c,ids),ledger=await c.ledger();
+ // books start is 2025-01-16 here: the ledger evidence covers the whole booked range from the books start to the end of February
+ const ids=[f.workspaceA.id,f.workspaceB.id],before=await wsState(c,ids),ledger=await c.ledger("2025-01-16");
  const jan=await json(await c.send(c.form("2025-01",map,JAN,[])),200);
  assert.deepEqual([jan.rows,jan.differenceCount,jan.unverifiableCount,jan.matchedCount],[[],0,0,3]);
  const feb=await json(await c.send(c.form("2025-02",map,FEB,[])),200);
@@ -183,7 +185,7 @@ test("recon preview month boundaries, mid-month books start, zero closing and no
  assert.ok(zero.rows.some((x:{accountCode:string;codes:string[]})=>x.accountCode==="MTMP"&&x.codes.includes("OPENING_MISMATCH")));
  // a month ending before books start, and ineligibility ahead of month validation
  await json(await c.send(c.form("2024-12",map,JAN,[])),400);
- assert.deepEqual(await wsState(c,ids),before);assert.deepEqual(await c.ledger(),ledger);
+ assert.deepEqual(await wsState(c,ids),before);assert.deepEqual(await c.ledger("2025-01-16"),ledger);
  // CHECK-valid unlock: a non-locked set must have every lock metadata column NULL.
  await c.prisma.$executeRaw`UPDATE "OpeningBalanceSet" SET status='tentative',"lockedAt"=NULL,"lockedBy"=NULL,"lockReason"=NULL,"lockEvidenceRef"=NULL,"lockPayloadDigest"=NULL,"lockRequestDigest"=NULL WHERE "workspaceId"=${workspaceId}`;
  const bad=await json(await c.send(c.form("not-a-month",map,JAN,[])),409);assert.equal(bad.errors[0].code,"NOT_ELIGIBLE");

@@ -350,3 +350,18 @@ test("the over-cap message names the real unit: 5,000 comparison keys",()=>{
  const e=new ReconError("TOO_MANY_ACCOUNTS");
  assert.match(e.message,/비교 키 5,000개/);assert.doesNotMatch(e.message,/5,000행/);
 });
+
+test("every PG ledger evidence query starts on or after the books start in force for its scenario",()=>{
+ const src=readFileSync("lib/accounting-recon-preview-runtime.integration.ts","utf8");
+ const blocks=src.split(/\ntest\(/).slice(1);
+ let calls=0;
+ for(const b of blocks){
+  const starts=[...b.matchAll(/booksStartDate:new Date\("(\d{4}-\d{2}-\d{2})"\)/g)].map(m=>m[1]);
+  const books=starts.length?starts[starts.length-1]:(/\bseed\(c,/.test(b)?"2025-01-01":null);
+  for(const m of b.matchAll(/c\.ledger\(("(\d{4}-\d{2}-\d{2})")?\)/g)){
+   calls++;assert.ok(books,"ledger used without a known books start");
+   const from=m[2]??"2025-01-01";assert.ok(from>=books!,`ledger from ${from} precedes books start ${books}`);
+  }
+ }
+ assert.equal(calls,4);
+});
