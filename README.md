@@ -15,6 +15,22 @@ Next.js App Router + TypeScript + Tailwind CSS 기반의 클린 SaaS UI 데모�
 
 데이터는 브라우저 `localStorage`에 저장되며, 헤더의 **데모 초기화**로 샘플 데이터를 되돌릴 수 있습니다.
 
+## Built with Grok
+
+FlowDesk is built by a solo founder, with Grok as part of the development workflow.
+
+- **Started with Grok Bot** — the early planning and building of FlowDesk was done with Grok Bot.
+- **Moved to a Hermes Agent setup** — Grok then ran inside a self-hosted [Hermes Agent](https://github.com/NousResearch/hermes-agent) pipeline (Discord gateway) as the **planning and validation model**: drafting feature specs and reviewing ERP workflows (tasks, calendar, finance, mail) before implementation.
+- **Current status** — the Grok subscription has lapsed, so this pipeline is paused.
+
+**Next with Grok**
+
+- Resume the Hermes Agent pipeline on Grok for planning and validation
+- Use Grok Build as the coding agent for new modules
+- Add in-app AI features via the Grok API, such as natural-language queries over tasks, schedules and finance data
+
+> 한국어 요약: FlowDesk는 Grok Bot으로 시작해, 이후 Hermes Agent 파이프라인에서 Grok을 기획·검증 모델로 사용해 개발해 왔습니다. 현재는 구독이 끊겨 일시 중단 상태이며, 앞으로 Grok Build와 Grok API로 개발과 AI 기능을 확장할 계획입니다.
+
 ## 기술 스택
 
 - Next.js 15 (App Router), React 19, TypeScript
